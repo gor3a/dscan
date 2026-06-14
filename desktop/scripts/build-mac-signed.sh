@@ -2,9 +2,12 @@
 # Build a Developer ID-signed + notarized macOS dscan (arm64 + x64 dmg/zip),
 # then verify the signature, notarization, and staple.
 #
-# Requires desktop/.env.signing (gitignored) with the App Store Connect API key
-# vars (copy from .env.signing.example). The Developer ID identity itself is read
-# from electron-builder.yml (mac.identity) and must be in the login keychain.
+# Credentials come from the environment (APPLE_API_KEY path/ID/ISSUER). Locally
+# they're loaded from desktop/.env.signing (gitignored; copy .env.signing.example).
+# In CI the workflow exports them directly, so .env.signing is optional. The
+# Developer ID identity is read from electron-builder.yml (mac.identity): locally
+# it must be in the login keychain; in CI electron-builder imports it from
+# CSC_LINK + CSC_KEY_PASSWORD.
 set -euo pipefail
 DESKTOP="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$DESKTOP"
@@ -12,15 +15,16 @@ cd "$DESKTOP"
 [ "$(uname -s)" = "Darwin" ] || { echo "macOS only" >&2; exit 1; }
 
 ENV_FILE="$DESKTOP/.env.signing"
-[ -f "$ENV_FILE" ] || { echo "missing $ENV_FILE (copy .env.signing.example and fill it in)" >&2; exit 1; }
-set -a
-# shellcheck source=/dev/null
-. "$ENV_FILE"
-set +a
+if [ -f "$ENV_FILE" ]; then
+  set -a
+  # shellcheck source=/dev/null
+  . "$ENV_FILE"
+  set +a
+fi
 
-: "${APPLE_API_KEY:?set APPLE_API_KEY in .env.signing}"
-: "${APPLE_API_KEY_ID:?set APPLE_API_KEY_ID in .env.signing}"
-: "${APPLE_API_ISSUER:?set APPLE_API_ISSUER in .env.signing}"
+: "${APPLE_API_KEY:?APPLE_API_KEY not set (desktop/.env.signing locally, or CI env)}"
+: "${APPLE_API_KEY_ID:?APPLE_API_KEY_ID not set}"
+: "${APPLE_API_ISSUER:?APPLE_API_ISSUER not set}"
 
 # Expand a leading ~ in the key path and confirm the .p8 exists.
 APPLE_API_KEY="${APPLE_API_KEY/#\~/$HOME}"
