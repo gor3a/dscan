@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.9.0] - 2026-06-15
+
 ### Changed
 
 - **macOS builds are now signed with a Developer ID certificate and notarized by
@@ -223,7 +225,8 @@ Initial release.
   required) for scripts/CI; `--system` to include system dirs; `--version`.
 - Cross-platform: macOS and Linux. Builds and tests run on both in CI.
 
-[Unreleased]: https://github.com/gor3a/disk-scan/compare/v0.8.0...HEAD
+[Unreleased]: https://github.com/gor3a/disk-scan/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/gor3a/disk-scan/releases/tag/v0.9.0
 [0.8.0]: https://github.com/gor3a/disk-scan/releases/tag/v0.8.0
 [0.7.0]: https://github.com/gor3a/disk-scan/releases/tag/v0.7.0
 [0.6.1]: https://github.com/gor3a/disk-scan/releases/tag/v0.6.1
