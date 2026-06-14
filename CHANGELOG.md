@@ -6,6 +6,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Changed
+
+- **macOS builds are now signed with a Developer ID certificate and notarized by
+  Apple.** Downloaded `.dmg`s open without the "unidentified developer" /
+  Gatekeeper prompt, and **automatic updates are now enabled on macOS** (the
+  signed `.zip` + `latest-mac.yml` that `electron-updater` requires). The Go
+  sidecar is signed with the hardened runtime alongside the app. macOS release
+  artifacts are now built and notarized locally (CI builds Linux only); see the
+  release runbook.
+
 ## [0.8.0] - 2026-06-12
 
 ### Added

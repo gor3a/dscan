@@ -14,6 +14,9 @@
 /desktop/release/
 /desktop/resources/
 /desktop/dscan-dev
+# Signing secrets (never commit)
+/desktop/.env.signing
+*.p8
 # Local-only design docs (not published to remote)
 /docs/spec.md
 /docs/plan.md

@@ -16,7 +16,8 @@
     "dev": "vite",
     "build": "tsc -p tsconfig.node.json && vite build",
     "test": "vitest run",
-    "dist": "npm run build && electron-builder"
+    "dist": "npm run build && CSC_IDENTITY_AUTO_DISCOVERY=false electron-builder",
+    "dist:signed": "scripts/build-mac-signed.sh"
   },
   "devDependencies": {
     "@testing-library/dom": "^10.4.1",

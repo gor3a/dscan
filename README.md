@@ -22,11 +22,11 @@ selectable.
 Download the latest `.dmg` (macOS), `.AppImage` or `.deb` (Linux) from the
 **[Releases page](https://github.com/gor3a/disk-scan/releases/latest)**.
 
-The builds are currently **unsigned**:
-
-- **macOS** (Apple Silicon): right-click the app → **Open** the first time, or
-  run `xattr -dr com.apple.quarantine /Applications/dscan.app`.
-- **Linux**: `chmod +x dscan-*.AppImage` and run it, or install the `.deb`.
+- **macOS**: signed with a Developer ID certificate and notarized by Apple —
+  open the `.dmg`, drag dscan to Applications, and launch it normally (no
+  right-click / `xattr` workaround needed). Updates install automatically.
+- **Linux** (unsigned): `chmod +x dscan-*.AppImage` and run it, or install the
+  `.deb`.
 
 It auto-scans on launch, pre-selects the regenerable `SAFE` caches, and reclaims
 space in one click — `REVIEW` items are opt-in, `KEEP` items are locked.

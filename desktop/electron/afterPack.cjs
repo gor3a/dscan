@@ -1,20 +1,21 @@
 // electron-builder afterPack hook (macOS only).
 //
-// We have no Apple Developer ID yet, so electron-builder's signing pass is
-// disabled (mac.identity: null). Without a stable code identity, macOS re-prompts
-// for permissions on every launch: an unsigned/ad-hoc app run from a downloaded
-// location gets Gatekeeper App Translocation (a randomized read-only path each
-// launch), and TCC keys grants to identity + path — so it looks like a brand-new
-// app every time.
+// Runs after the .app is assembled but BEFORE electron-builder signs it. Two
+// modes, selected by the DSCAN_SIGN env var:
 //
-// As a stopgap this:
-//   1. ad-hoc signs the Go sidecar (the nested binary electron-builder ignores),
-//   2. ad-hoc signs the app bundle so its seal covers the signed sidecar,
-//   3. strips the quarantine attribute from the build output.
+//   DSCAN_SIGN=1  — release builds (scripts/build-mac-signed.sh). electron-builder
+//     signs the bundle + Electron helpers with the Developer ID identity and then
+//     notarizes, but it does NOT sign binaries copied via extraResources. The Go
+//     sidecar (Contents/Resources/dscan) is exactly that, so we sign it here with
+//     the Developer ID identity + hardened runtime + a secure timestamp. The
+//     outer bundle signature then seals over it and notarization covers it.
 //
-// This stabilizes a LOCALLY built/run app. A downloaded, distributed build is
-// still quarantined on first open and will re-prompt — persistent grants across
-// machines require the follow-up: Developer ID signing + notarization.
+//   unset — local dev builds (npm run dist, which sets
+//     CSC_IDENTITY_AUTO_DISCOVERY=false so electron-builder skips real signing).
+//     We ad-hoc sign the sidecar + bundle and strip quarantine so a locally-built
+//     app keeps a stable code identity across launches, avoiding the per-launch
+//     macOS permission re-prompt caused by Gatekeeper App Translocation. This is
+//     a local-only stopgap; a distributed ad-hoc build is still quarantined.
 
 const { execFileSync } = require('node:child_process')
 const path = require('node:path')
@@ -28,6 +29,34 @@ module.exports = async function afterPack(context) {
   const appPath = path.join(context.appOutDir, appName)
   const sidecar = path.join(appPath, 'Contents', 'Resources', 'dscan')
 
+  if (process.env.DSCAN_SIGN === '1') {
+    let identity =
+      process.env.CSC_NAME || context.packager.platformSpecificBuildOptions.identity
+    if (!identity) {
+      throw new Error(
+        'DSCAN_SIGN=1 but no signing identity found (set mac.identity or CSC_NAME)',
+      )
+    }
+    // electron-builder's mac.identity is the bare name (no type prefix), which
+    // codesign treats as a substring — ambiguous here because the same name +
+    // team exists under both "Developer ID Application:" and "Apple Distribution:".
+    // Prefix it so codesign selects the Developer ID cert unambiguously.
+    if (!identity.startsWith('Developer ID Application:')) {
+      identity = `Developer ID Application: ${identity}`
+    }
+    // Sign only the sidecar; electron-builder signs the rest of the bundle next.
+    if (fs.existsSync(sidecar)) {
+      execFileSync(
+        'codesign',
+        ['--force', '--sign', identity, '--options', 'runtime', '--timestamp', sidecar],
+        { stdio: 'inherit' },
+      )
+      console.log(`afterPack: Developer ID-signed sidecar w/ hardened runtime (${identity})`)
+    }
+    return
+  }
+
+  // Local dev stopgap: ad-hoc sign + de-quarantine.
   const sign = (target, deep) =>
     execFileSync(
       'codesign',

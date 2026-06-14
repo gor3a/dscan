@@ -32,10 +32,23 @@ mac:
       arch: [arm64, x64]
   icon: build/icon.icns
   category: public.app-category.utilities
-  # No Developer ID yet: electron-builder skips its signing pass (identity: null)
-  # and afterPack.cjs applies a stable ad-hoc signature instead. Usage strings
-  # give the TCC prompt a rationale and associate the grant with this bundle.
-  identity: null
+  # Developer ID signing + notarization (release builds via
+  # scripts/build-mac-signed.sh, which sets the APPLE_API_* env + DSCAN_SIGN=1).
+  # Local dev builds (npm run dist) set CSC_IDENTITY_AUTO_DISCOVERY=false, so
+  # electron-builder skips real signing/notarization and afterPack.cjs applies the
+  # ad-hoc stopgap instead. afterPack also Developer ID-signs the Go sidecar (an
+  # extraResources binary electron-builder's signing pass doesn't cover).
+  # Name only (no "Developer ID Application:" prefix — electron-builder adds it).
+  identity: 'Mina Sameh (9FY722H92R)'
+  hardenedRuntime: true
+  gatekeeperAssess: false
+  entitlements: build/entitlements.mac.plist
+  entitlementsInherit: build/entitlements.mac.plist
+  # API-key notarization (notarytool); creds come from APPLE_API_* env.
+  # Do NOT set `teamId` here: electron-builder 24 forwards it alongside the API
+  # key, and @electron/notarize 2.2.1 then mis-detects it as a second
+  # (password) credential type and aborts. The API key is already team-scoped.
+  notarize: true
   extendInfo:
     NSDesktopFolderUsageDescription: dscan scans your Desktop folder to find reclaimable files.
     NSDownloadsFolderUsageDescription: dscan scans your Downloads folder to find large, reclaimable files.
