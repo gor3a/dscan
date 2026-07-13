@@ -49,7 +49,7 @@ export interface TreeNode {
 
 // EventTab routes a tab-scoped event to its slice. The backend stamps it on
 // every scan/clean event so two concurrent scans never cross-contaminate.
-export type EventTab = 'cleanup' | 'projects' | 'map' | 'apps'
+export type EventTab = 'cleanup' | 'projects' | 'map' | 'apps' | 'toolchains'
 
 export type DscanEvent =
   | { event: 'disk'; tab?: EventTab; disk: Disk }
@@ -65,7 +65,7 @@ export type DscanEvent =
   | { event: 'leftovers'; tab?: EventTab; path?: string; leftovers?: Leftover[] }
 
 export type Request =
-  | { cmd: 'scan'; kind?: 'caches' | 'projects'; root?: string; system?: boolean; excludes?: string[] }
+  | { cmd: 'scan'; kind?: 'caches' | 'projects' | 'toolchains'; root?: string; system?: boolean; excludes?: string[] }
   | { cmd: 'map'; root?: string; excludes?: string[] }
   | { cmd: 'clean'; tab?: EventTab; ids: string[]; dryRun?: boolean; killLockers?: boolean }
   | { cmd: 'trash'; tab?: EventTab; path: string }

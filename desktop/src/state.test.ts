@@ -182,3 +182,17 @@ describe('apps tab', () => {
     expect(s.apps.apps.length).toBe(0)
   })
 })
+
+describe('toolchains slice', () => {
+  it('routes toolchains events into the toolchains slice', () => {
+    let s = reduce(initialState(), { type: 'startScan', tab: 'toolchains' })
+    expect(s.toolchains.scanning).toBe(true)
+    expect(s.tab).toBe('cleanup') // startScan must not steal focus
+    s = reduce(s, { type: 'event', event: { event: 'item', tab: 'toolchains', item: item('ndk-25') } })
+    expect(s.toolchains.items).toHaveLength(1)
+    expect(s.cleanup.items).toHaveLength(0)
+    s = reduce(s, { type: 'event', event: { event: 'scanDone', tab: 'toolchains', reclaimable: 42 } })
+    expect(s.toolchains.scanning).toBe(false)
+    expect(s.toolchains.reclaimable).toBe(42)
+  })
+})

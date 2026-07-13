@@ -25,6 +25,7 @@ export function Tabs({
     <div className="flex gap-1 px-5 pt-3">
       {item('cleanup', 'Clean up')}
       {item('projects', 'Projects')}
+      {item('toolchains', 'Toolchains')}
       {item('map', 'Map')}
       {showApps && item('apps', 'Apps')}
       {item('schedule', 'Schedule')}

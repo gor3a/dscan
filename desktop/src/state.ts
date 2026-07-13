@@ -1,7 +1,7 @@
 import type { DscanEvent, Disk, ItemDTO, TreeNode, AppDTO, Leftover } from './lib/protocol'
 import type { Selection } from './lib/selection'
 
-export type Tab = 'cleanup' | 'projects' | 'map' | 'apps' | 'schedule'
+export type Tab = 'cleanup' | 'projects' | 'map' | 'apps' | 'schedule' | 'toolchains'
 
 export interface Settings {
   staleDays: number
@@ -50,6 +50,7 @@ export interface State {
   tab: Tab
   cleanup: TabState
   projects: TabState
+  toolchains: TabState
   map: MapState
   apps: AppsState
   pendingCleanIds: string[]
@@ -85,6 +86,7 @@ export function initialState(): State {
     tab: 'cleanup',
     cleanup: emptyTab(),
     projects: emptyTab(),
+    toolchains: emptyTab(),
     map: emptyMap(),
     apps: emptyApps(),
     pendingCleanIds: [],

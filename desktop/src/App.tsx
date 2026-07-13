@@ -11,6 +11,7 @@ import { Tabs } from './components/Tabs'
 import { RescanButton } from './components/RescanButton'
 import { ScanLine } from './components/ScanLine'
 import { ProjectsView } from './components/ProjectsView'
+import { ToolchainsView } from './components/ToolchainsView'
 import { MapView } from './components/MapView'
 import { AppsView } from './components/AppsView'
 import { ScheduleView } from './components/schedule/ScheduleView'
@@ -74,10 +75,11 @@ export default function App() {
   const startedCleanup = useRef(false)
   const startedProjects = useRef(false)
   const startedMap = useRef(false)
+  const startedToolchains = useRef(false)
   const pendingCount = useRef(0)
   const lastResult = useRef<CleanResult | undefined>(undefined)
   // Auto-selection follows incoming items until the user manually toggles.
-  const touched = useRef<Record<Tab, boolean>>({ cleanup: false, projects: false, map: false, apps: false, schedule: false })
+  const touched = useRef<Record<Tab, boolean>>({ cleanup: false, projects: false, toolchains: false, map: false, apps: false, schedule: false })
   const [trashTarget, setTrashTarget] = useState<TreeNode | null>(null)
 
   const [menuOpen, setMenuOpen] = useState(false)
@@ -154,6 +156,11 @@ export default function App() {
     dispatch({ type: 'startScan', tab: 'map' })
     window.dscan.send({ cmd: 'map', root: root === '~' ? '' : root, excludes })
   }
+  const scanToolchains = () => {
+    touched.current.toolchains = false
+    dispatch({ type: 'startScan', tab: 'toolchains' })
+    window.dscan.send({ cmd: 'scan', kind: 'toolchains' })
+  }
 
   const startedApps = useRef(false)
   const scanApps = () => {
@@ -173,6 +180,7 @@ export default function App() {
   const reloadCurrent = () => {
     if (s.tab === 'cleanup') scanCleanup()
     else if (s.tab === 'projects') scanProjects(projectsRoot.current)
+    else if (s.tab === 'toolchains') scanToolchains()
     else if (s.tab === 'map') scanMap(mapRoot.current)
     else if (s.tab === 'apps') scanApps()
   }
@@ -184,7 +192,7 @@ export default function App() {
   // App keyboard shortcuts. Browser defaults (⌘R reload, devtools, zoom) are
   // disabled in the main process, so ⌘R is free to mean "rescan" here.
   useEffect(() => {
-    const tabs: Tab[] = ['cleanup', 'projects', 'map', ...(showApps ? (['apps'] as Tab[]) : []), 'schedule']
+    const tabs: Tab[] = ['cleanup', 'projects', 'toolchains', 'map', ...(showApps ? (['apps'] as Tab[]) : []), 'schedule']
     const onKey = (e: KeyboardEvent) => {
       const mod = e.metaKey || e.ctrlKey
       if (mod && e.key.toLowerCase() === 'r') {
@@ -223,6 +231,10 @@ export default function App() {
     if (s.tab === 'map' && !startedMap.current) {
       startedMap.current = true
       scanMap(s.settings.lastProjectRoot ?? '~')
+    }
+    if (s.tab === 'toolchains' && !startedToolchains.current) {
+      startedToolchains.current = true
+      scanToolchains()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.tab])
@@ -421,6 +433,8 @@ export default function App() {
           onRequestLeftovers={onRequestLeftovers}
           onUninstall={onUninstallApp}
         />
+      ) : s.tab === 'toolchains' ? (
+        <ToolchainsView items={items} selection={t.selection} onToggle={onToggle} />
       ) : (
         <ScheduleView />
       )}
