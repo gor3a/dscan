@@ -1,7 +1,9 @@
 package toolchains
 
 // providers is the detection registry. Each provider task appends its function.
-var providers = []Provider{}
+var providers = []Provider{
+	detectNvm,
+}
 
 // ScanAll runs every provider, applies the keep-policy, then streams each
 // resulting Version via onItem. cancel (may be nil) aborts between providers.
