@@ -3,6 +3,10 @@ package toolchains
 // providers is the detection registry. Each provider task appends its function.
 var providers = []Provider{
 	detectNvm,
+	detectNDK,
+	detectSystemImages,
+	detectJetBrains,
+	detectIOSRuntimes,
 }
 
 // ScanAll runs every provider, applies the keep-policy, then streams each
