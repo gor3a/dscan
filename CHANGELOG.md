@@ -6,6 +6,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Toolchains tab.** Version-aware pruning of developer toolchains — nvm Node
+  versions, Android NDK, Android system-images, JetBrains IDEs, and iOS simulator
+  runtimes. dscan detects every installed version, keeps the newest plus any
+  in-use one (the nvm `default` alias, simulator runtimes that still have
+  devices, the newest per JetBrains product, AVD-referenced system images), and
+  offers the rest as reclaimable — filesystem toolchains move to the Trash, iOS
+  runtimes are removed via `simctl runtime delete`. Nothing is pre-selected; you
+  opt in per version.
+
 ## [0.9.0] - 2026-06-15
 
 ### Changed

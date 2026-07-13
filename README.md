@@ -37,6 +37,10 @@ Highlights:
   tier; clean the pre-selected SAFE items in one click.
 - **Projects** — find and clear heavy build artifacts (`node_modules`, `.next`,
   `target`, `__pycache__`, …) across a folder, grouped by kind.
+- **Toolchains** — prune old versions of developer toolchains (nvm Node, Android
+  NDK & system-images, JetBrains IDEs, iOS simulator runtimes). dscan keeps the
+  newest and any in-use version of each and offers the rest as reclaimable —
+  nothing is pre-selected.
 - **Map** — a visual disk-usage treemap: drill into folders and Reveal, Exclude,
   or Move-to-Trash a tile.
 - **Apps** (Apple Silicon) — audit installed apps by architecture, flag
