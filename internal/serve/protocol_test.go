@@ -77,3 +77,28 @@ func TestToDTO(t *testing.T) {
 		}
 	}
 }
+
+func TestToolchainDTO(t *testing.T) {
+	it := rules.Item{
+		Path: "/Users/me/Library/Android/sdk/ndk/25.1.8937393",
+		Label: "25.1.8937393", Bytes: 2000000000,
+		Category: rules.Toolchains, Tier: rules.Review, Method: rules.Trash, Source: rules.Heuristic,
+	}
+	dto := toolchainDTO(it, "Android NDK", 1720000000)
+	if dto.Kind != "Android NDK" || dto.Label != "25.1.8937393" || dto.Category != "Toolchains" {
+		t.Errorf("bad dto: %+v", dto)
+	}
+	if dto.Tier != "REVIEW" || dto.Method != "trash" || !dto.Selectable || dto.Modified != 1720000000 {
+		t.Errorf("bad dto tier/method/modified: %+v", dto)
+	}
+
+	ios := rules.Item{
+		Label: "iOS 18.3.1", Bytes: 8000000000, Category: rules.Toolchains,
+		Tier: rules.Review, Method: rules.Command,
+		Command: []string{"/bin/sh", "-c", "xcrun simctl runtime delete X && xcrun simctl delete unavailable"},
+	}
+	d2 := toolchainDTO(ios, "iOS Simulator Runtimes", 0)
+	if d2.ID != "cmd:iOS 18.3.1" || d2.Method != "command" || len(d2.Command) == 0 {
+		t.Errorf("bad ios dto: %+v", d2)
+	}
+}

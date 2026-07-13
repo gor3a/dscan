@@ -164,3 +164,23 @@ func ToDTO(it rules.Item) ItemDTO {
 		Command:    it.Command,
 	}
 }
+
+// toolchainDTO maps a toolchains-derived rules.Item to the wire form, carrying
+// the toolchain group name in Kind and the version string in Label. Command
+// items (iOS runtimes) get id "cmd:"+Label and an empty Path via itemID.
+func toolchainDTO(it rules.Item, toolchain string, modified int64) ItemDTO {
+	return ItemDTO{
+		ID:         itemID(it),
+		Path:       it.Path,
+		Label:      it.Label,
+		Bytes:      it.Bytes,
+		Category:   it.Category.String(),
+		Tier:       it.Tier.String(),
+		Method:     methodString(it.EffectiveMethod()),
+		Source:     sourceString(it.Source),
+		Selectable: it.Selectable(),
+		Modified:   modified,
+		Kind:       toolchain,
+		Command:    it.Command,
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"github.com/gor3a/disk-scan/internal/engine"
 	"github.com/gor3a/disk-scan/internal/rules"
 	"github.com/gor3a/disk-scan/internal/scan"
+	"github.com/gor3a/disk-scan/internal/toolchains"
 )
 
 // Run reads newline-delimited JSON requests from in and writes JSON events to
@@ -113,17 +114,23 @@ func (s *server) recordID(tab, id string, it rules.Item) {
 
 func (s *server) startScan(req Request) {
 	tab := "cleanup"
-	if req.Kind == "projects" {
+	switch req.Kind {
+	case "projects":
 		tab = "projects"
+	case "toolchains":
+		tab = "toolchains"
 	}
 	cancel := s.beginScan(tab)
 
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
-		if req.Kind == "projects" {
+		switch req.Kind {
+		case "projects":
 			s.runScanProjects(tab, req.Root, cancel, req.Excludes)
-		} else {
+		case "toolchains":
+			s.runScanToolchains(tab, cancel)
+		default:
 			s.runScan(tab, req.System, cancel, req.Excludes)
 		}
 	}()
@@ -191,6 +198,37 @@ func (s *server) runScanProjects(tab, root string, cancel <-chan struct{}, exclu
 		s.emit(Event{Event: "progress", Tab: tab, Phase: "projects", Scanned: n, Bytes: bytes, Path: p.Path})
 	}, cancel, excludes)
 	s.emit(Event{Event: "scanDone", Tab: tab, Reclaimable: bytes})
+}
+
+func (s *server) runScanToolchains(tab string, cancel <-chan struct{}) {
+	if d, err := engine.DiskUsage(s.home); err == nil {
+		s.emit(Event{Event: "disk", Tab: tab, Disk: &diskInfo{Used: d.Used, Free: d.Free, Total: d.Total}})
+	}
+	n := 0
+	var bytes, reclaim int64
+	toolchains.ScanAll(s.goos, s.home, func(v toolchains.Version) {
+		tier := rules.Review
+		if v.InUse {
+			tier = rules.Keep
+		}
+		it := rules.Item{
+			Path: v.Path, Label: v.Version, Bytes: v.Bytes,
+			Category: rules.Toolchains, Tier: tier, Method: v.Method,
+			Command: v.Command, Source: rules.Heuristic,
+		}
+		dto := toolchainDTO(it, v.Toolchain, v.Modified)
+		s.mu.Lock()
+		s.recordID(tab, dto.ID, it)
+		s.mu.Unlock()
+		s.emit(Event{Event: "item", Tab: tab, Item: &dto})
+		n++
+		bytes += v.Bytes
+		if tier == rules.Review {
+			reclaim += v.Bytes
+		}
+		s.emit(Event{Event: "progress", Tab: tab, Phase: "toolchains", Scanned: n, Bytes: bytes, Path: v.Path})
+	}, cancel)
+	s.emit(Event{Event: "scanDone", Tab: tab, Reclaimable: reclaim})
 }
 
 func (s *server) runScan(tab string, system bool, cancel <-chan struct{}, excludes []string) {
@@ -261,7 +299,7 @@ func (s *server) startClean(tab string, ids []string, dryRun, kill bool) {
 			switch a.Method {
 			case rules.Trash:
 				trashed += a.Item.Bytes
-			case rules.Remove:
+			case rules.Remove, rules.Command:
 				freed += a.Item.Bytes
 			}
 		}

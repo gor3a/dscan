@@ -390,3 +390,50 @@ func TestServeCleanDryRunRemovesNothing(t *testing.T) {
 		t.Fatal("expected a cleanResult event")
 	}
 }
+
+func TestServeScanToolchains(t *testing.T) {
+	home := t.TempDir()
+	// two NDK versions -> newest kept (KEEP, not selectable), older reclaimable (REVIEW).
+	if err := os.MkdirAll(filepath.Join(home, "Library", "Android", "sdk", "ndk", "25.1.8937393"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "Library", "Android", "sdk", "ndk", "25.1.8937393", "f"), make([]byte, 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(home, "Library", "Android", "sdk", "ndk", "28.2.13676358"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(home, "Library", "Android", "sdk", "ndk", "28.2.13676358", "f"), make([]byte, 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// goos "linux" so the iOS provider is skipped in this test.
+	var out strings.Builder
+	in := strings.NewReader(`{"cmd":"scan","kind":"toolchains"}` + "\n")
+	if err := Run(in, &out, "linux", home); err != nil {
+		t.Fatal(err)
+	}
+
+	var sawKeep, sawReview, sawDone bool
+	var reclaimable int64
+	for _, e := range decodeEvents(t, out.String()) {
+		if e.Event == "item" && e.Item != nil && e.Item.Category == "Toolchains" && e.Item.Kind == "Android NDK" {
+			if e.Item.Tier == "KEEP" && !e.Item.Selectable {
+				sawKeep = true
+			}
+			if e.Item.Tier == "REVIEW" && e.Item.Selectable {
+				sawReview = true
+			}
+		}
+		if e.Event == "scanDone" && e.Tab == "toolchains" {
+			sawDone = true
+			reclaimable = e.Reclaimable
+		}
+	}
+	if !sawKeep || !sawReview || !sawDone {
+		t.Fatalf("keep=%v review=%v done=%v", sawKeep, sawReview, sawDone)
+	}
+	if reclaimable == 0 {
+		t.Error("reclaimable should count the older (REVIEW) version's bytes")
+	}
+}

@@ -13,6 +13,7 @@ const (
 	Simulators
 	LargeFiles
 	AppData
+	Toolchains
 )
 
 func (c Category) String() string {
@@ -29,6 +30,8 @@ func (c Category) String() string {
 		return "Large files"
 	case AppData:
 		return "App data"
+	case Toolchains:
+		return "Toolchains"
 	default:
 		return "Other"
 	}
