@@ -3,13 +3,14 @@
 #
 # The Schedule tab drives the powersched CLI, which is bundled at build time from
 # desktop/vendor/powersched. That vendored copy must be kept in sync with the
-# canonical source in the dotai monorepo (../../../scripts/powersched). Run this
-# whenever the CLI changes upstream.
+# canonical source in the dotai monorepo (../../../dotai/scripts/powersched),
+# a sibling repo since dscan moved out of dotai. Run this whenever the CLI
+# changes upstream.
 set -euo pipefail
 
 here="$(cd "$(dirname "${BASH_SOURCE[0]:-$0}")" && pwd)"
 dest="${here}/../vendor/powersched"
-src="${POWERSCHED_SRC:-${here}/../../../scripts/powersched}"
+src="${POWERSCHED_SRC:-${here}/../../../dotai/scripts/powersched}"
 
 if [[ ! -f "${src}/powersched" ]]; then
   echo "error: powersched source not found at ${src}" >&2
