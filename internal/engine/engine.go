@@ -18,6 +18,7 @@ import (
 func ScanAll(goos, home string, system bool, onItem func(rules.Item), cancel <-chan struct{}, excludes []string) []rules.Item {
 	var items []rules.Item
 	covered := map[string]bool{}
+	procs := procSnapshot()
 	for _, e := range rules.Catalog(goos, home) {
 		if canceled(cancel) {
 			break
@@ -34,7 +35,7 @@ func ScanAll(goos, home string, system bool, onItem func(rules.Item), cancel <-c
 			continue
 		}
 		path := e.Expand(home)
-		if scan.IsExcluded(path, excludes) {
+		if scan.IsExcluded(path, excludes) || isDescendant(path, covered) {
 			continue
 		}
 		size, _ := scan.DirSizeCancel(path, cancel)
@@ -42,9 +43,10 @@ func ScanAll(goos, home string, system bool, onItem func(rules.Item), cancel <-c
 			continue
 		}
 		covered[path] = true
+		tier, label := guardedTier(e, procs)
 		it := rules.Item{
-			Path: path, Label: e.Label, Bytes: size,
-			Category: e.Category, Tier: e.Tier, Method: e.Method, Source: rules.CatalogSource,
+			Path: path, Label: label, Bytes: size,
+			Category: e.Category, Tier: tier, Method: e.Method, Source: rules.CatalogSource,
 		}
 		items = append(items, it)
 		if onItem != nil {
