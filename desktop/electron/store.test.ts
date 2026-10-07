@@ -18,6 +18,8 @@ describe('Store', () => {
       excludes: [],
       schedule: 'off',
       scheduleAutoClean: false,
+      projectsView: 'project',
+      projectsSort: 'size',
     })
     expect(s.getHistory()).toEqual([])
   })
@@ -32,7 +34,16 @@ describe('Store', () => {
       excludes: [],
       schedule: 'off',
       scheduleAutoClean: false,
+      projectsView: 'project',
+      projectsSort: 'size',
     })
+  })
+  it('persists projects view and sort', () => {
+    const s = new Store(dir)
+    s.setSettings({ projectsView: 'kind', projectsSort: 'oldest' })
+    const got = new Store(dir).getSettings()
+    expect(got.projectsView).toBe('kind')
+    expect(got.projectsSort).toBe('oldest')
   })
   it('appends history entries', () => {
     const s = new Store(dir)

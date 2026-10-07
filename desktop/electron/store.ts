@@ -8,6 +8,8 @@ export interface Settings {
   excludes?: string[]
   schedule?: 'off' | 'daily' | 'weekly'
   scheduleAutoClean?: boolean
+  projectsView?: 'project' | 'kind'
+  projectsSort?: 'size' | 'oldest' | 'name'
 }
 export interface HistoryEntry {
   at: number
@@ -23,6 +25,8 @@ const DEFAULT_SETTINGS: Settings = {
   excludes: [],
   schedule: 'off',
   scheduleAutoClean: false,
+  projectsView: 'project',
+  projectsSort: 'size',
 }
 
 // Store reads/writes typed JSON files under a base directory (the app's
