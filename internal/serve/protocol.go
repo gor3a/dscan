@@ -23,6 +23,7 @@ type ItemDTO struct {
 	Selectable bool     `json:"selectable"`
 	Modified   int64    `json:"modified,omitempty"`
 	Kind       string   `json:"kind,omitempty"`
+	Project    string   `json:"project,omitempty"` // projects tab: project root the artifact belongs to
 	Command    []string `json:"command,omitempty"`
 }
 
@@ -146,6 +147,7 @@ func projectDTO(p engine.Project) ItemDTO {
 		Selectable: true,
 		Modified:   p.Modified,
 		Kind:       p.Kind,
+		Project:    p.Root,
 	}
 }
 

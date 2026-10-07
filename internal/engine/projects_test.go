@@ -101,3 +101,61 @@ func TestFindProjectsModifiedIgnoresNodeModules(t *testing.T) {
 		t.Errorf("Modified should reflect source mtime (old), got %d", got[0].Modified)
 	}
 }
+
+func TestFindProjectsResolvesProjectRoot(t *testing.T) {
+	root := t.TempDir()
+	// monorepo: root node_modules and a nested package's dist share the .git root
+	mkfileP(t, filepath.Join(root, "mono", ".git", "HEAD"), 1)
+	mkfileP(t, filepath.Join(root, "mono", "node_modules", "f"), 1024)
+	mkfileP(t, filepath.Join(root, "mono", "packages", "x", "package.json"), 10)
+	mkfileP(t, filepath.Join(root, "mono", "packages", "x", "dist", "f"), 1024)
+	// python repo: every __pycache__ rolls up to the repo
+	mkfileP(t, filepath.Join(root, "py", ".git", "HEAD"), 1)
+	mkfileP(t, filepath.Join(root, "py", "pkg", "a", "__pycache__", "f"), 1024)
+	mkfileP(t, filepath.Join(root, "py", "pkg", "b", "__pycache__", "f"), 1024)
+	// no .git: nearest manifest wins over a farther one
+	mkfileP(t, filepath.Join(root, "svc", "Cargo.toml"), 10)
+	mkfileP(t, filepath.Join(root, "svc", "crates", "c", "Cargo.toml"), 10)
+	mkfileP(t, filepath.Join(root, "svc", "crates", "c", "target", "f"), 1024)
+	// no markers at all: falls back to the artifact's parent
+	mkfileP(t, filepath.Join(root, "loose", "node_modules", "f"), 1024)
+
+	got := map[string]string{} // artifact path -> project root
+	FindProjects(root, func(p Project) { got[p.Path] = p.Root }, nil, nil)
+
+	want := map[string]string{
+		filepath.Join(root, "mono", "node_modules"):          filepath.Join(root, "mono"),
+		filepath.Join(root, "mono", "packages", "x", "dist"): filepath.Join(root, "mono"),
+		filepath.Join(root, "py", "pkg", "a", "__pycache__"): filepath.Join(root, "py"),
+		filepath.Join(root, "py", "pkg", "b", "__pycache__"): filepath.Join(root, "py"),
+		filepath.Join(root, "svc", "crates", "c", "target"):  filepath.Join(root, "svc", "crates", "c"),
+		filepath.Join(root, "loose", "node_modules"):         filepath.Join(root, "loose"),
+	}
+	if len(got) != len(want) {
+		t.Fatalf("got %d artifacts, want %d: %+v", len(got), len(want), got)
+	}
+	for path, wantRoot := range want {
+		if got[path] != wantRoot {
+			t.Errorf("Root(%s) = %q, want %q", path, got[path], wantRoot)
+		}
+	}
+}
+
+func TestProjectRootNeverUsesScanRoot(t *testing.T) {
+	root := t.TempDir()
+	// the scan root itself looks like a repo with a manifest
+	mkfileP(t, filepath.Join(root, ".git", "HEAD"), 1)
+	mkfileP(t, filepath.Join(root, "package.json"), 10)
+	mkfileP(t, filepath.Join(root, "node_modules", "f"), 1024) // artifact parent IS the scan root
+	mkfileP(t, filepath.Join(root, "a", "node_modules", "f"), 1024)
+
+	// a trailing slash on the scan root must not change the result
+	for _, scanRoot := range []string{root, root + string(filepath.Separator)} {
+		if got := ProjectRoot(filepath.Join(root, "a"), scanRoot); got != filepath.Join(root, "a") {
+			t.Errorf("scanRoot=%q: a -> %q, want %q", scanRoot, got, filepath.Join(root, "a"))
+		}
+		if got := ProjectRoot(root, scanRoot); got != root {
+			t.Errorf("scanRoot=%q: root-level artifact -> %q, want %q", scanRoot, got, root)
+		}
+	}
+}

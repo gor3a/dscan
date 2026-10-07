@@ -238,7 +238,8 @@ func TestServeScanProjects(t *testing.T) {
 
 	var sawProjItem, sawProjPhase, sawDone bool
 	for _, e := range decodeEvents(t, out.String()) {
-		if e.Event == "item" && e.Item != nil && e.Item.Category == "Projects" && e.Item.Modified > 0 {
+		if e.Event == "item" && e.Item != nil && e.Item.Category == "Projects" && e.Item.Modified > 0 &&
+			e.Item.Project == filepath.Join(root, "proj") {
 			sawProjItem = true
 		}
 		if e.Event == "progress" && e.Phase == "projects" {

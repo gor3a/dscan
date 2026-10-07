@@ -30,6 +30,7 @@ export interface ItemDTO {
   selectable: boolean
   modified?: number // unix secs, projects only
   kind?: string // project artifact kind (node_modules, .next, target, …)
+  project?: string // project root dir (projects tab only)
   command?: string[]
 }
 
