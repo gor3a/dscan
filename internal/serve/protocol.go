@@ -40,6 +40,7 @@ type Request struct {
 	DryRun      bool     `json:"dryRun"`      // clean: preview only
 	KillLockers bool     `json:"killLockers"` // clean: SIGTERM processes holding the paths first
 	Paths       []string `json:"paths"`       // uninstall: paths to move to Trash
+	PlanID      string   `json:"planId"`      // cleanPlan: client id echoed on every plan event
 }
 
 // Event is an outbound message (sidecar → main stdout). Only the fields
@@ -62,6 +63,18 @@ type Event struct {
 	App         *AppDTO       `json:"app,omitempty"`
 	Host        *hostInfo     `json:"host,omitempty"`
 	Leftovers   []leftoverDTO `json:"leftovers,omitempty"`
+	PlanID      string        `json:"planId,omitempty"`    // cleanPlan/cleanPlanDone: echoes Request.PlanID
+	Stage       string        `json:"stage,omitempty"`     // cleanPlan: "items"
+	PlanItems   []planItem    `json:"planItems,omitempty"` // cleanPlan items stage
+	Missing     int           `json:"missing,omitempty"`   // cleanPlan items stage: ids not previewed
+}
+
+// planItem is one artifact in a cleanPlan preview.
+type planItem struct {
+	ID      string `json:"id"`
+	Path    string `json:"path"`
+	Bytes   int64  `json:"bytes"`
+	Project string `json:"project"`
 }
 
 type diskInfo struct {

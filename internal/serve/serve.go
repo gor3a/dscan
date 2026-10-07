@@ -29,6 +29,7 @@ func Run(in io.Reader, out io.Writer, goos, home string) error {
 		byID:    map[string]rules.Item{},
 		tabIDs:  map[string]map[string]struct{}{},
 		cancels: map[string]chan struct{}{},
+		rootOf:  map[string]string{},
 	}
 
 	reqs := make(chan Request, 8)
@@ -54,6 +55,8 @@ func Run(in io.Reader, out io.Writer, goos, home string) error {
 			s.startMap(req)
 		case "clean":
 			s.startClean(req.Tab, req.IDs, req.DryRun, req.KillLockers)
+		case "cleanPlan":
+			s.startCleanPlan(req)
 		case "trash":
 			s.trashPath(req.Tab, req.Path)
 		case "cancel":
@@ -73,10 +76,11 @@ func Run(in io.Reader, out io.Writer, goos, home string) error {
 type server struct {
 	home, goos string
 	enc        *json.Encoder
-	mu         sync.Mutex // guards enc + byID + tabIDs + cancels
+	mu         sync.Mutex // guards enc + byID + tabIDs + cancels + rootOf
 	byID       map[string]rules.Item
 	tabIDs     map[string]map[string]struct{} // ids scanned per tab, for per-tab clearing
 	cancels    map[string]chan struct{}       // in-flight scan cancel chan, keyed by tab
+	rootOf     map[string]string              // artifact id -> project root (projects tab), guarded by mu
 	wg         sync.WaitGroup                 // all in-flight ops (drained before Run returns)
 }
 
@@ -96,6 +100,7 @@ func (s *server) beginScan(tab string) chan struct{} {
 	s.cancels[tab] = cancel
 	for id := range s.tabIDs[tab] {
 		delete(s.byID, id)
+		delete(s.rootOf, id)
 	}
 	s.tabIDs[tab] = map[string]struct{}{}
 	s.mu.Unlock()
@@ -191,6 +196,7 @@ func (s *server) runScanProjects(tab, root string, cancel <-chan struct{}, exclu
 		dto := projectDTO(p)
 		s.mu.Lock()
 		s.recordID(tab, dto.ID, rules.Item{Path: p.Path, Label: dto.Label, Bytes: p.Bytes, Tier: rules.Safe, Method: rules.Remove})
+		s.rootOf[dto.ID] = p.Root
 		s.mu.Unlock()
 		s.emit(Event{Event: "item", Tab: tab, Item: &dto})
 		n++
@@ -264,6 +270,54 @@ func (s *server) runScan(tab string, system bool, cancel <-chan struct{}, exclud
 	s.emit(Event{Event: "scanDone", Tab: tab, Reclaimable: total})
 }
 
+// inScope reports whether id may be acted on by a command for tab. Projects
+// commands are limited to ids scanned for the projects tab: byID is global, so
+// without this a projects clean could resolve cleanup/toolchain ids, including
+// command items. Caller must hold s.mu.
+func (s *server) inScope(tab, id string) bool {
+	if tab != "projects" {
+		return true
+	}
+	_, ok := s.tabIDs[tab][id]
+	return ok
+}
+
+// startCleanPlan previews a projects clean: it resolves the requested ids (the
+// same way clean does, but scoped to the projects tab), drops artifacts that no
+// longer exist on disk (byID is not pruned after a clean), and streams them
+// back. Read-only: nothing is removed. cleanPlanDone is always emitted last.
+func (s *server) startCleanPlan(req Request) {
+	const tab = "projects"
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer s.emit(Event{Event: "cleanPlanDone", Tab: tab, PlanID: req.PlanID})
+
+		s.mu.Lock()
+		var items []planItem
+		missing := 0
+		for _, id := range req.IDs {
+			it, ok := s.byID[id]
+			if !ok || !s.inScope(tab, id) {
+				missing++
+				continue
+			}
+			items = append(items, planItem{ID: id, Path: it.Path, Bytes: it.Bytes, Project: s.rootOf[id]})
+		}
+		s.mu.Unlock()
+
+		kept := items[:0]
+		for _, p := range items {
+			if _, err := os.Lstat(p.Path); err != nil {
+				missing++
+				continue
+			}
+			kept = append(kept, p)
+		}
+		s.emit(Event{Event: "cleanPlan", Tab: tab, PlanID: req.PlanID, Stage: "items", PlanItems: kept, Missing: missing})
+	}()
+}
+
 func (s *server) startClean(tab string, ids []string, dryRun, kill bool) {
 	s.wg.Add(1)
 	go func() {
@@ -274,7 +328,7 @@ func (s *server) startClean(tab string, ids []string, dryRun, kill bool) {
 		var items []rules.Item
 		var paths []string
 		for _, id := range ids {
-			if it, ok := s.byID[id]; ok {
+			if it, ok := s.byID[id]; ok && s.inScope(tab, id) {
 				items = append(items, it)
 				if it.Path != "" {
 					paths = append(paths, it.Path)
