@@ -4,6 +4,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strings"
 	"syscall"
 
 	"github.com/gor3a/disk-scan/internal/scan"
@@ -13,6 +14,7 @@ import (
 type Project struct {
 	Path     string // absolute path to the artifact dir (removed when cleaned)
 	Dir      string // absolute path to the parent project dir (for the label)
+	Root     string // absolute path to the project the artifact belongs to (grouping key)
 	Kind     string // node_modules | .next | dist | build | target | __pycache__ | ...
 	Bytes    int64
 	Modified int64 // unix secs: newest mtime among the project dir's non-artifact children
@@ -51,6 +53,7 @@ func FindProjects(root string, onItem func(Project), cancel <-chan struct{}, exc
 			onItem(Project{
 				Path:     path,
 				Dir:      parent,
+				Root:     ProjectRoot(parent, root),
 				Kind:     kind,
 				Bytes:    size,
 				Modified: latestChildMtime(parent),
@@ -78,6 +81,49 @@ func artifactKind(dirName, parent string) (string, bool) {
 		}
 	}
 	return "", false
+}
+
+// projectManifests mark a directory as a project root when no .git is found.
+var projectManifests = []string{
+	"package.json", "Cargo.toml", "go.mod", "pyproject.toml", "setup.py",
+	"build.gradle", "build.gradle.kts", "pom.xml", "pubspec.yaml",
+}
+
+// ProjectRoot resolves which project an artifact belongs to so artifacts of one
+// repo group together: the nearest ancestor of artifactParent (inclusive) with a
+// .git, else the nearest with a known manifest, else artifactParent itself. The
+// search never reaches scanRoot, so scanRoot (e.g. $HOME) never becomes a project.
+func ProjectRoot(artifactParent, scanRoot string) string {
+	root := filepath.Clean(scanRoot)
+	if dir, ok := ancestorWith(artifactParent, root, []string{".git"}); ok {
+		return dir
+	}
+	if dir, ok := ancestorWith(artifactParent, root, projectManifests); ok {
+		return dir
+	}
+	return artifactParent
+}
+
+// ancestorWith returns the nearest dir from start upward, excluding root and
+// anything above it, that contains any of markers.
+func ancestorWith(start, root string, markers []string) (string, bool) {
+	for dir := start; underRoot(dir, root); dir = filepath.Dir(dir) {
+		for _, m := range markers {
+			if exists(filepath.Join(dir, m)) {
+				return dir, true
+			}
+		}
+	}
+	return "", false
+}
+
+// underRoot reports whether dir is strictly inside root.
+func underRoot(dir, root string) bool {
+	rel, err := filepath.Rel(root, dir)
+	if err != nil || rel == "." {
+		return false
+	}
+	return rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
 }
 
 func exists(p string) bool {
