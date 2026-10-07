@@ -36,7 +36,8 @@ Highlights:
 - **Clean up** — caches & build output plus your largest files, grouped by safety
   tier; clean the pre-selected SAFE items in one click.
 - **Projects** — find and clear heavy build artifacts (`node_modules`, `.next`,
-  `target`, `__pycache__`, …) across a folder, grouped by kind.
+  `target`, `__pycache__`, …) across a folder, grouped by project (or by kind),
+  with search and bulk select.
 - **Toolchains** — prune old versions of developer toolchains (nvm Node, Android
   NDK & system-images, JetBrains IDEs, iOS simulator runtimes). dscan keeps the
   newest and any in-use version of each and offers the rest as reclaimable —
