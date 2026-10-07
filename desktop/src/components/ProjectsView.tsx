@@ -45,11 +45,13 @@ export function ProjectsView({
   staleDays,
   view,
   sort,
+  filter,
   onToggle,
   onSelect,
   onViewChange,
   onSortChange,
   onChangeFolder,
+  onFilterChange,
   onExclude,
 }: {
   items: ItemDTO[]
@@ -59,14 +61,15 @@ export function ProjectsView({
   staleDays: number
   view: ProjectsLayout
   sort: SortBy
+  filter: string
   onToggle: (id: string) => void
   onSelect: (sel: Set<string>) => void
   onViewChange: (v: ProjectsLayout) => void
   onSortChange: (s: SortBy) => void
   onChangeFolder: () => void
+  onFilterChange: (f: string) => void
   onExclude: (item: ItemDTO) => void
 }) {
-  const [filter, setFilter] = useState('')
   const [open, setOpen] = useState<Set<string>>(new Set())
 
   const projects = useMemo(
@@ -107,7 +110,7 @@ export function ProjectsView({
           aria-label="Search projects"
           placeholder="Search projects…"
           value={filter}
-          onChange={(e) => setFilter(e.target.value)}
+          onChange={(e) => onFilterChange(e.target.value)}
           className="w-48 rounded-md border border-line bg-surface px-2 py-1 text-[12px] text-ink"
         />
         <span className="flex items-center gap-1">

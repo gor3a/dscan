@@ -178,3 +178,15 @@ export function hiddenSelected(items: ItemDTO[], visible: ItemDTO[], sel: Select
   const shown = new Set(visible.map((i) => i.id))
   return items.filter((i) => sel.has(i.id) && !shown.has(i.id)).length
 }
+
+// hiddenSelectedIds returns the ids of selected items the search filter hides.
+export function hiddenSelectedIds(
+  items: ItemDTO[],
+  sel: Selection,
+  filter: string,
+  root: string,
+): Set<string> {
+  return new Set(
+    items.filter((i) => sel.has(i.id) && !matchesFilter(i, filter, root)).map((i) => i.id),
+  )
+}

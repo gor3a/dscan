@@ -12,6 +12,7 @@ import {
   nestedCounts,
   excludeTitle,
   hiddenSelected,
+  hiddenSelectedIds,
 } from './projects'
 import type { ItemDTO } from './protocol'
 
@@ -218,5 +219,16 @@ describe('hiddenSelected', () => {
     const b = art('/r/b/node_modules', '/r/b', 'node_modules')
     expect(hiddenSelected([a, b], [a], new Set([a.id, b.id]))).toBe(1)
     expect(hiddenSelected([a, b], [a, b], new Set([a.id]))).toBe(0)
+  })
+})
+
+describe('hiddenSelectedIds', () => {
+  const a = art('/r/work/web/node_modules', '/r/work/web', 'node_modules')
+  const b = art('/r/play/game/target', '/r/play/game', 'target')
+  it('returns selected ids the filter hides', () => {
+    const sel = new Set([a.id, b.id])
+    expect([...hiddenSelectedIds([a, b], sel, 'game', '/r')]).toEqual([a.id])
+    expect(hiddenSelectedIds([a, b], sel, '', '/r').size).toBe(0)
+    expect(hiddenSelectedIds([a, b], new Set([b.id]), 'game', '/r').size).toBe(0)
   })
 })

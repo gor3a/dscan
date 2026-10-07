@@ -90,6 +90,7 @@ export default function App() {
   const [platform, setPlatform] = useState('')
   const [update, setUpdate] = useState<UpdateStatus>({ state: 'none' })
   const [stats, setStats] = useState({ total: 0, cleans: 0 })
+  const [projectsFilter, setProjectsFilter] = useState('')
 
   useEffect(() => window.dscan.onEvent((e) => dispatch({ type: 'event', event: e })), [])
 
@@ -434,11 +435,13 @@ export default function App() {
           staleDays={s.settings.staleDays}
           view={s.settings.projectsView ?? 'project'}
           sort={s.settings.projectsSort ?? 'size'}
+          filter={projectsFilter}
           onToggle={onToggle}
           onSelect={onSelect}
           onViewChange={(v) => setProjectsPref({ projectsView: v })}
           onSortChange={(by) => setProjectsPref({ projectsSort: by })}
           onChangeFolder={onChangeFolder}
+          onFilterChange={setProjectsFilter}
           onExclude={onExclude}
         />
       ) : s.tab === 'map' ? (

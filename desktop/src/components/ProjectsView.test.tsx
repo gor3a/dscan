@@ -1,5 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { render, screen, fireEvent } from '@testing-library/react'
+import { useState } from 'react'
 import { ProjectsView } from './ProjectsView'
 import { humanBytes } from '../lib/format'
 import type { ItemDTO } from '../lib/protocol'
@@ -24,8 +25,16 @@ const ALPHA_NM = art('/r/alpha/node_modules', '/r/alpha', 'node_modules', 300)
 const ALPHA_DIST = art('/r/alpha/packages/x/dist', '/r/alpha', 'dist', 100)
 const BETA = art('/r/beta/target', '/r/beta', 'target', 50)
 
-function setup(over: Partial<React.ComponentProps<typeof ProjectsView>> = {}) {
-  const props: React.ComponentProps<typeof ProjectsView> = {
+type Props = React.ComponentProps<typeof ProjectsView>
+type BaseProps = Omit<Props, 'filter' | 'onFilterChange'>
+
+function Harness(props: BaseProps) {
+  const [filter, setFilter] = useState('')
+  return <ProjectsView {...props} filter={filter} onFilterChange={setFilter} />
+}
+
+function setup(over: Partial<BaseProps> = {}) {
+  const props: BaseProps = {
     items: [ALPHA_NM, ALPHA_DIST, BETA],
     selection: new Set(),
     root: '/r',
@@ -41,7 +50,7 @@ function setup(over: Partial<React.ComponentProps<typeof ProjectsView>> = {}) {
     onExclude: vi.fn(),
     ...over,
   }
-  render(<ProjectsView {...props} />)
+  render(<Harness {...props} />)
   return props
 }
 
