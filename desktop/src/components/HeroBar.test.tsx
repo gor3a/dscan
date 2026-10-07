@@ -10,4 +10,9 @@ describe('HeroBar', () => {
     expect(screen.getByText(/can be freed safely/i)).toBeTruthy()
     expect(screen.getByRole('button', { name: /free up/i })).toBeTruthy()
   })
+
+  it('disables the button while busy', () => {
+    render(<HeroBar reclaimable={1024} onClean={() => {}} busy />)
+    expect(screen.getByRole('button', { name: /Free up/ })).toBeDisabled()
+  })
 })

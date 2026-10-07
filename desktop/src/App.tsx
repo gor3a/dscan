@@ -1,7 +1,7 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { reduce, initialState, activeTab, type Tab, type Settings, type CleanResult } from './state'
 import { toggle, toggleGroup, selectedIds, selectedTotal, defaultSelection } from './lib/selection'
-import { staleSelection } from './lib/projects'
+import { staleSelection, hiddenSelectedIds } from './lib/projects'
 import { cleanableIds, pruneSelection } from './lib/projectSelection'
 import type { ProjectsLayout } from './lib/projects'
 import type { SortBy } from './lib/sortItems'
@@ -9,6 +9,7 @@ import { resolveTheme } from './lib/theme'
 import { isExcluded, excludeTargetFor } from './lib/exclude'
 import { humanBytes } from './lib/format'
 import { HeroBar } from './components/HeroBar'
+import { CleanConfirmDialog } from './components/CleanConfirmDialog'
 import { Group } from './components/Group'
 import { Tabs } from './components/Tabs'
 import { RescanButton } from './components/RescanButton'
@@ -80,6 +81,7 @@ export default function App() {
   const startedMap = useRef(false)
   const startedToolchains = useRef(false)
   const pendingCount = useRef(0)
+  const planSeq = useRef(0)
   const lastResult = useRef<CleanResult | undefined>(undefined)
   // Auto-selection follows incoming items until the user manually toggles.
   const touched = useRef<Record<Tab, boolean>>({ cleanup: false, projects: false, toolchains: false, map: false, apps: false, schedule: false })
@@ -312,11 +314,27 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.result])
 
+  // Non-Projects tabs keep the one-click flow. Projects goes through the plan
+  // dialog: openCleanPlan -> CleanConfirmDialog -> confirmProjectsClean.
   const doClean = () => {
-    const ids = s.tab === 'projects' ? cleanableIds(t.selection, items) : selectedIds(t.selection)
+    const ids = selectedIds(t.selection)
     pendingCount.current = ids.length
     dispatch({ type: 'startClean', ids })
-    window.dscan.send({ cmd: 'clean', ids, killLockers: s.tab === 'projects', tab: s.tab as EventTab })
+    window.dscan.send({ cmd: 'clean', ids, tab: s.tab as EventTab })
+  }
+  const openCleanPlan = () => {
+    const ids = cleanableIds(t.selection, items)
+    const planId = `plan-${Date.now().toString(36)}-${++planSeq.current}`
+    dispatch({ type: 'openPlan', planId, ids })
+    window.dscan.send({ cmd: 'cleanPlan', tab: 'projects', ids, planId })
+  }
+  // Deletes exactly the ids the user was shown (frozen in the plan), not the
+  // live selection. killLockers stays off until the phase 2B opt-in exists.
+  const confirmProjectsClean = (ids: string[]) => {
+    dispatch({ type: 'closePlan' })
+    pendingCount.current = ids.length
+    dispatch({ type: 'startClean', ids })
+    window.dscan.send({ cmd: 'clean', ids, killLockers: false, tab: 'projects' })
   }
   const onChangeFolder = async () => {
     const dir = await window.dscan.pickFolder()
@@ -399,7 +417,12 @@ export default function App() {
       </div>
 
       {s.tab !== 'map' && s.tab !== 'apps' && s.tab !== 'schedule' && (
-        <HeroBar reclaimable={selectedTotal(items, t.selection)} disk={t.disk} onClean={doClean} />
+        <HeroBar
+          reclaimable={selectedTotal(items, t.selection)}
+          disk={t.disk}
+          onClean={s.tab === 'projects' ? openCleanPlan : doClean}
+          busy={s.pendingCleanIds.length > 0 || s.cleanPlan !== null}
+        />
       )}
       <ScanLine
         scanning={
@@ -519,6 +542,15 @@ export default function App() {
       )}
       {s.modal === 'uninstall' && <UninstallModal onClose={closeModal} />}
 
+      {s.cleanPlan && (
+        <CleanConfirmDialog
+          key={s.cleanPlan.planId}
+          plan={s.cleanPlan}
+          hiddenIds={hiddenSelectedIds(items, t.selection, projectsFilter, projectsRoot.current)}
+          onCancel={() => dispatch({ type: 'closePlan' })}
+          onConfirm={confirmProjectsClean}
+        />
+      )}
       {trashTarget && (
         <Modal onClose={() => setTrashTarget(null)}>
           <h2 className="font-display text-xl text-ink">Move to Trash?</h2>
