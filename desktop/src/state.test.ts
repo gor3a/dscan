@@ -196,3 +196,66 @@ describe('toolchains slice', () => {
     expect(s.toolchains.reclaimable).toBe(42)
   })
 })
+
+describe('cleanPlan', () => {
+  const open = () => reduce(initialState(), { type: 'openPlan', planId: 'p1', ids: ['a', 'b'] })
+  const planItem = { id: 'a', path: '/r/a/node_modules', bytes: 5, project: '/r/a' }
+
+  it('openPlan starts an empty plan with the frozen ids', () => {
+    expect(open().cleanPlan).toEqual({
+      planId: 'p1',
+      ids: ['a', 'b'],
+      items: [],
+      missing: 0,
+      itemsReceived: false,
+      done: false,
+    })
+  })
+
+  it('merges the items stage and done for the matching planId', () => {
+    let s = open()
+    s = reduce(s, {
+      type: 'event',
+      event: { event: 'cleanPlan', tab: 'projects', planId: 'p1', stage: 'items', planItems: [planItem], missing: 2 },
+    })
+    expect(s.cleanPlan).toMatchObject({ items: [planItem], missing: 2, itemsReceived: true, done: false })
+    s = reduce(s, { type: 'event', event: { event: 'cleanPlanDone', tab: 'projects', planId: 'p1' } })
+    expect(s.cleanPlan?.done).toBe(true)
+  })
+
+  it('ignores events for another planId or when no plan is open', () => {
+    const base = open()
+    const late = reduce(base, {
+      type: 'event',
+      event: { event: 'cleanPlan', tab: 'projects', planId: 'old', stage: 'items', planItems: [planItem] },
+    })
+    expect(late).toBe(base)
+    const doneLate = reduce(base, { type: 'event', event: { event: 'cleanPlanDone', tab: 'projects', planId: 'old' } })
+    expect(doneLate).toBe(base)
+    const none = initialState()
+    expect(reduce(none, { type: 'event', event: { event: 'cleanPlanDone', tab: 'projects', planId: 'p1' } })).toBe(none)
+  })
+
+  it('does not route plan events into the projects tab slice', () => {
+    let s = reduce(initialState(), { type: 'startScan', tab: 'projects' })
+    s = reduce(s, { type: 'openPlan', planId: 'p1', ids: ['a'] })
+    const before = s.projects
+    s = reduce(s, {
+      type: 'event',
+      event: { event: 'cleanPlan', tab: 'projects', planId: 'p1', stage: 'items', planItems: [planItem] },
+    })
+    s = reduce(s, { type: 'event', event: { event: 'cleanPlanDone', tab: 'projects', planId: 'p1' } })
+    expect(s.projects).toBe(before)
+    expect(s.projects.scanning).toBe(true)
+  })
+
+  it('closePlan clears it', () => {
+    expect(reduce(open(), { type: 'closePlan' }).cleanPlan).toBeNull()
+  })
+
+  it('a projects rescan clears the plan; other tabs do not', () => {
+    expect(reduce(open(), { type: 'startScan', tab: 'projects' }).cleanPlan).toBeNull()
+    expect(reduce(open(), { type: 'startScan', tab: 'cleanup' }).cleanPlan).not.toBeNull()
+    expect(reduce(open(), { type: 'startScan', tab: 'toolchains' }).cleanPlan).not.toBeNull()
+  })
+})

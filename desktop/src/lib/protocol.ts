@@ -15,6 +15,13 @@ export interface Leftover {
   bytes: number
 }
 
+export interface PlanItem {
+  id: string
+  path: string
+  bytes: number
+  project: string // project root dir the artifact belongs to
+}
+
 export type Tier = 'SAFE' | 'REVIEW' | 'KEEP'
 export type Method = 'remove' | 'trash' | 'command'
 
@@ -60,6 +67,8 @@ export type DscanEvent =
   | { event: 'scanDone'; tab?: EventTab; reclaimable?: number }
   | { event: 'tree'; tab?: EventTab; path?: string; node: TreeNode | null }
   | { event: 'cleanResult'; tab?: EventTab; freed?: number; trashed?: number; errors?: string[] }
+  | { event: 'cleanPlan'; tab?: EventTab; planId: string; stage: 'items'; planItems?: PlanItem[]; missing?: number }
+  | { event: 'cleanPlanDone'; tab?: EventTab; planId: string }
   | { event: 'error'; message: string }
   | { event: 'host'; tab?: EventTab; host: { arch: 'appleSilicon' | 'other' } }
   | { event: 'app'; tab?: EventTab; app: AppDTO }
@@ -69,6 +78,7 @@ export type Request =
   | { cmd: 'scan'; kind?: 'caches' | 'projects' | 'toolchains'; root?: string; system?: boolean; excludes?: string[] }
   | { cmd: 'map'; root?: string; excludes?: string[] }
   | { cmd: 'clean'; tab?: EventTab; ids: string[]; dryRun?: boolean; killLockers?: boolean }
+  | { cmd: 'cleanPlan'; tab?: EventTab; ids: string[]; planId: string }
   | { cmd: 'trash'; tab?: EventTab; path: string }
   | { cmd: 'cancel'; tab?: EventTab }
   | { cmd: 'apps' }

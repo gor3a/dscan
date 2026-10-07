@@ -1,4 +1,4 @@
-import type { DscanEvent, Disk, ItemDTO, TreeNode, AppDTO, Leftover } from './lib/protocol'
+import type { DscanEvent, Disk, ItemDTO, TreeNode, AppDTO, Leftover, PlanItem } from './lib/protocol'
 import type { Selection } from './lib/selection'
 
 export type Tab = 'cleanup' | 'projects' | 'map' | 'apps' | 'schedule' | 'toolchains'
@@ -19,6 +19,15 @@ export interface CleanResult {
   freed: number
   trashed: number
   errors: string[]
+}
+
+export interface CleanPlanState {
+  planId: string
+  ids: string[] // frozen when the dialog opens; Confirm deletes the plan's items, not the live selection
+  items: PlanItem[]
+  missing: number
+  itemsReceived: boolean
+  done: boolean
 }
 
 export interface TabState {
@@ -57,6 +66,7 @@ export interface State {
   apps: AppsState
   pendingCleanIds: string[]
   result?: CleanResult
+  cleanPlan: CleanPlanState | null
   settings: Settings
   modal: Modal
 }
@@ -70,6 +80,8 @@ export type Action =
   | { type: 'setSelection'; selection: Selection }
   | { type: 'setSettings'; settings: Settings }
   | { type: 'openModal'; modal: Modal }
+  | { type: 'openPlan'; planId: string; ids: string[] }
+  | { type: 'closePlan' }
 
 function emptyTab(): TabState {
   return { scanning: false, scanned: 0, bytes: 0, items: [], selection: new Set(), reclaimable: 0 }
@@ -92,6 +104,7 @@ export function initialState(): State {
     map: emptyMap(),
     apps: emptyApps(),
     pendingCleanIds: [],
+    cleanPlan: null,
     settings: {
       staleDays: 30,
       theme: 'system',
@@ -130,7 +143,11 @@ export function reduce(s: State, a: Action): State {
           ...s,
           apps: { ...emptyApps(), hostAppleSilicon: s.apps.hostAppleSilicon, scanning: true },
         }
-      return setTabState(s, a.tab, { ...emptyTab(), scanning: true })
+      return setTabState(
+        a.tab === 'projects' ? { ...s, cleanPlan: null } : s,
+        a.tab,
+        { ...emptyTab(), scanning: true },
+      )
     case 'stopScan':
       // User stopped the in-progress scan on the visible tab: clear its scanning
       // flag. (A cancel may not produce a terminal event, so we settle the UI.)
@@ -151,6 +168,13 @@ export function reduce(s: State, a: Action): State {
       return { ...s, settings: a.settings }
     case 'openModal':
       return { ...s, modal: a.modal }
+    case 'openPlan':
+      return {
+        ...s,
+        cleanPlan: { planId: a.planId, ids: a.ids, items: [], missing: 0, itemsReceived: false, done: false },
+      }
+    case 'closePlan':
+      return { ...s, cleanPlan: null }
     case 'event':
       return applyEvent(s, a.event)
   }
@@ -176,6 +200,19 @@ function applyEvent(s: State, e: DscanEvent): State {
       ...setTabState(s, tab, { ...t, items, selection }),
       pendingCleanIds: [],
       result,
+    }
+  }
+
+  // Clean-plan events carry `tab` but belong to State.cleanPlan, never a tab
+  // slice, so they are handled before the generic tab routing below. Events for
+  // a dismissed or superseded plan (planId mismatch) are dropped.
+  if (e.event === 'cleanPlan' || e.event === 'cleanPlanDone') {
+    const p = s.cleanPlan
+    if (!p || p.planId !== e.planId) return s
+    if (e.event === 'cleanPlanDone') return { ...s, cleanPlan: { ...p, done: true } }
+    return {
+      ...s,
+      cleanPlan: { ...p, items: e.planItems ?? [], missing: e.missing ?? 0, itemsReceived: true },
     }
   }
 
