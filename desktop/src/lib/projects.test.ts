@@ -1,7 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import {
   staleSelection,
-  projectDisplay,
   STALE_DAYS,
   projectDirOf,
   splitDir,
@@ -47,14 +46,6 @@ describe('staleSelection', () => {
     const items = [proj('a', 45, now), proj('b', 10, now)]
     expect([...staleSelection(items, now, 30)]).toEqual(['a'])
     expect([...staleSelection(items, now, 90)]).toEqual([])
-  })
-})
-
-describe('projectDisplay', () => {
-  it('derives name + parent folder from the node_modules path', () => {
-    const d = projectDisplay('/Users/me/dev/clients/work-app/node_modules')
-    expect(d.name).toBe('work-app')
-    expect(d.parent).toBe('/Users/me/dev/clients')
   })
 })
 

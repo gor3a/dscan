@@ -1,62 +1,77 @@
 import { Ban, ExternalLink } from 'lucide-react'
 import type { ItemDTO } from '../lib/protocol'
 import { humanBytes } from '../lib/format'
-import { projectDisplay, STALE_DAYS } from '../lib/projects'
+import type { Age } from '../lib/projects'
 import { Check } from './Check'
 
-function ago(modified: number, nowSecs: number): { text: string; stale: boolean } {
-  const days = Math.max(0, Math.floor((nowSecs - modified) / 86400))
-  const stale = days > STALE_DAYS
-  if (days >= 365) return { text: `${Math.floor(days / 365)}y ago`, stale }
-  if (days >= 30) return { text: `${Math.floor(days / 30)}mo ago`, stale }
-  if (days >= 1) return { text: `${days}d ago`, stale }
-  return { text: 'today', stale }
-}
-
+// ProjectRow is one artifact row: a sub-row inside a ProjectCard (indent) or a
+// row in the By-kind view (age + exclude shown).
 export function ProjectRow({
   item,
   checked,
-  nowSecs,
+  title,
+  subtitle,
+  age,
+  indent,
+  excludeTitle,
   onToggle,
   onExclude,
 }: {
   item: ItemDTO
   checked: boolean
-  nowSecs: number
+  title: string
+  subtitle?: string
+  age?: Age | null
+  indent?: boolean
+  excludeTitle?: string
   onToggle: (id: string) => void
-  onExclude: (item: ItemDTO) => void
+  onExclude?: (item: ItemDTO) => void
 }) {
-  const { name, parent } = projectDisplay(item.path)
-  const used = ago(item.modified ?? nowSecs, nowSecs)
   return (
     <div
       onClick={() => onToggle(item.id)}
-      className="group flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 hover:bg-paper"
+      className={`group flex cursor-pointer items-center gap-3 rounded-xl px-3 py-2.5 hover:bg-paper ${
+        indent ? 'ml-8' : ''
+      }`}
     >
-      <Check state={checked ? 'on' : 'off'} onClick={() => onToggle(item.id)} />
+      <span onClick={(e) => e.stopPropagation()}>
+        <Check
+          state={checked ? 'on' : 'off'}
+          label={`Select ${title}`}
+          onClick={() => onToggle(item.id)}
+        />
+      </span>
       <span className="min-w-0">
-        <span className="text-[13.5px] font-semibold text-ink">{name}</span>{' '}
-        <span className="font-mono text-[11px] text-ink-soft">{parent}</span>
+        <span className="text-[13.5px] font-semibold text-ink">{title}</span>{' '}
+        {subtitle && <span className="font-mono text-[11px] text-ink-soft">{subtitle}</span>}
       </span>
-      <span
-        className={`ml-auto shrink-0 rounded-md px-2 py-0.5 text-[11px] ${
-          used.stale ? 'bg-review-bg text-review' : 'bg-safe-bg text-safe'
-        }`}
-      >
-        {used.text}
-      </span>
-      <span className="flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100">
-        <button
-          onClick={(e) => {
-            e.stopPropagation()
-            onExclude(item)
-          }}
-          title="Exclude from scans"
-          aria-label="Exclude from scans"
-          className="rounded-md px-1 text-ink-soft hover:text-ink"
+      {age && (
+        <span
+          className={`ml-auto shrink-0 rounded-md px-2 py-0.5 text-[11px] ${
+            age.stale ? 'bg-review-bg text-review' : 'bg-safe-bg text-safe'
+          }`}
         >
-          <Ban size={15} strokeWidth={1.75} />
-        </button>
+          {age.text}
+        </span>
+      )}
+      <span
+        className={`${
+          age ? '' : 'ml-auto '
+        }flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100`}
+      >
+        {onExclude && (
+          <button
+            onClick={(e) => {
+              e.stopPropagation()
+              onExclude(item)
+            }}
+            title={excludeTitle ?? 'Exclude from scans'}
+            aria-label={excludeTitle ?? 'Exclude from scans'}
+            className="rounded-md px-1 text-ink-soft hover:text-ink"
+          >
+            <Ban size={15} strokeWidth={1.75} />
+          </button>
+        )}
         <button
           onClick={(e) => {
             e.stopPropagation()

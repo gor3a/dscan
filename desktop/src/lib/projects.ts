@@ -18,13 +18,6 @@ export function staleSelection(
   )
 }
 
-// projectDisplay splits a node_modules path into the project name and its parent.
-export function projectDisplay(nodeModulesPath: string): { name: string; parent: string } {
-  const projectDir = nodeModulesPath.replace(/\/node_modules\/?$/, '')
-  const slash = projectDir.lastIndexOf('/')
-  return { name: projectDir.slice(slash + 1), parent: projectDir.slice(0, slash) || '/' }
-}
-
 export type ProjectsLayout = 'project' | 'kind'
 
 export interface Project {
