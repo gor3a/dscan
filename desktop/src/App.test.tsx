@@ -119,18 +119,45 @@ describe('App projects clean path', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
-  it('confirms the plan ids even if the scan streams in more items afterwards', async () => {
+  it('Confirm sends the plan ids, not the live selection, when they differ', async () => {
+    await openProjects()
+    const a = art('/r/a', 500)
+    const c = art('/r/c', 300)
+    act(() => {
+      emit({ event: 'item', tab: 'projects', item: a })
+      emit({ event: 'item', tab: 'projects', item: c })
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Select all' }))
+    send.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: /Free up/ }))
+    expect(send.mock.calls[0][0]).toMatchObject({ cmd: 'cleanPlan', ids: expect.arrayContaining([a.id, c.id]) })
+    // engine drops c from the plan (missing: 1); selection still holds a and c
+    answerPlan([a], 1)
+    send.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: /Delete permanently/ }))
+    expect(send).toHaveBeenCalledTimes(1)
+    const msg = send.mock.calls[0][0]
+    expect(msg).toMatchObject({ cmd: 'clean', tab: 'projects', killLockers: false })
+    expect(msg.ids).toEqual([a.id])
+    expect(msg.ids).not.toContain(c.id)
+  })
+
+  it('confirms only the plan ids even if the live selection grows while the dialog is open', async () => {
     await openProjects()
     const a = art('/r/a', 500)
     act(() => emit({ event: 'item', tab: 'projects', item: a }))
     fireEvent.click(screen.getByRole('button', { name: 'Select all' }))
     fireEvent.click(screen.getByRole('button', { name: /Free up/ }))
     answerPlan([a])
-    // a new project streams in while the dialog is open
-    act(() => emit({ event: 'item', tab: 'projects', item: art('/r/late', 900) }))
+    // a new project streams in and is selected while the dialog is open
+    const late = art('/r/late', 900)
+    act(() => emit({ event: 'item', tab: 'projects', item: late }))
+    fireEvent.click(screen.getByRole('button', { name: 'Select all', hidden: true }))
     send.mockClear()
     fireEvent.click(screen.getByRole('button', { name: /Delete permanently/ }))
-    expect(send.mock.calls[0][0]).toMatchObject({ cmd: 'clean', ids: [a.id] })
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0][0].ids).toEqual([a.id])
+    expect(send.mock.calls[0][0].ids).not.toContain(late.id)
   })
 
   it('disables Free up while a plan is open or a clean is pending', async () => {
