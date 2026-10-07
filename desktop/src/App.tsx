@@ -1,7 +1,10 @@
-import { useEffect, useReducer, useRef, useState } from 'react'
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { reduce, initialState, activeTab, type Tab, type Settings, type CleanResult } from './state'
 import { toggle, toggleGroup, selectedIds, selectedTotal, defaultSelection } from './lib/selection'
 import { staleSelection } from './lib/projects'
+import { cleanableIds, pruneSelection } from './lib/projectSelection'
+import type { ProjectsLayout } from './lib/projects'
+import type { SortBy } from './lib/sortItems'
 import { resolveTheme } from './lib/theme'
 import { isExcluded, excludeTargetFor } from './lib/exclude'
 import { humanBytes } from './lib/format'
@@ -138,7 +141,7 @@ export default function App() {
     })
   }, [s.settings.schedule, s.settings.scheduleAutoClean])
 
-  const excludes = s.settings.excludes ?? []
+  const excludes = useMemo(() => s.settings.excludes ?? [], [s.settings.excludes])
 
   const scanCleanup = () => {
     touched.current.cleanup = false
@@ -240,7 +243,10 @@ export default function App() {
   }, [s.tab])
 
   const t = activeTab(s)
-  const items = t.items.filter((i) => !isExcluded(i.path, excludes))
+  const items = useMemo(
+    () => t.items.filter((i) => !isExcluded(i.path, excludes)),
+    [t.items, excludes],
+  )
   const setSelection = (sel: Set<string>) => dispatch({ type: 'setSelection', selection: sel })
   const onToggle = (id: string) => {
     touched.current[s.tab] = true
@@ -250,6 +256,25 @@ export default function App() {
     touched.current[s.tab] = true
     setSelection(toggleGroup(t.selection, t.items, tier))
   }
+
+  // Bulk selection from ProjectsView (card / select all / none / stale / kind group).
+  const onSelect = (sel: Set<string>) => {
+    touched.current.projects = true
+    setSelection(sel)
+  }
+  const setProjectsPref = (partial: { projectsView?: ProjectsLayout; projectsSort?: SortBy }) => {
+    dispatch({ type: 'setSettings', settings: { ...s.settings, ...partial } })
+    window.dscan.setSettings(partial)
+  }
+
+  // Excluded or vanished items must never stay selected: drop their ids whenever
+  // the visible items change on the Projects tab. (Does not mark the tab touched.)
+  useEffect(() => {
+    if (s.tab !== 'projects') return
+    const pruned = pruneSelection(t.selection, items)
+    if (pruned !== t.selection) setSelection(pruned)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s.tab, items])
 
   // Re-derive the default selection as items stream in / the threshold changes,
   // until the user manually toggles this tab.
@@ -287,7 +312,7 @@ export default function App() {
   }, [s.result])
 
   const doClean = () => {
-    const ids = selectedIds(t.selection)
+    const ids = s.tab === 'projects' ? cleanableIds(t.selection, items) : selectedIds(t.selection)
     pendingCount.current = ids.length
     dispatch({ type: 'startClean', ids })
     window.dscan.send({ cmd: 'clean', ids, killLockers: s.tab === 'projects', tab: s.tab as EventTab })
@@ -406,7 +431,13 @@ export default function App() {
           selection={t.selection}
           root={projectsRoot.current}
           nowSecs={nowSecs()}
+          staleDays={s.settings.staleDays}
+          view={s.settings.projectsView ?? 'project'}
+          sort={s.settings.projectsSort ?? 'size'}
           onToggle={onToggle}
+          onSelect={onSelect}
+          onViewChange={(v) => setProjectsPref({ projectsView: v })}
+          onSortChange={(by) => setProjectsPref({ projectsSort: by })}
           onChangeFolder={onChangeFolder}
           onExclude={onExclude}
         />
