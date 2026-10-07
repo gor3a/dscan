@@ -160,6 +160,60 @@ describe('App projects clean path', () => {
     expect(send.mock.calls[0][0].ids).not.toContain(late.id)
   })
 
+  it('lifted filter drives hiddenIds: dialog marks the selected project the filter hides', async () => {
+    await openProjects()
+    const alpha = art('/r/alpha', 500)
+    const beta = art('/r/beta', 300)
+    act(() => {
+      emit({ event: 'item', tab: 'projects', item: alpha })
+      emit({ event: 'item', tab: 'projects', item: beta })
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Select all' }))
+    fireEvent.change(screen.getByLabelText('Search projects'), { target: { value: 'beta' } })
+    fireEvent.click(screen.getByRole('button', { name: /Free up/ }))
+    // the plan covers the whole selection, hidden project included
+    expect(send.mock.calls.find((c) => c[0].cmd === 'cleanPlan')![0].ids).toEqual(
+      expect.arrayContaining([alpha.id, beta.id]),
+    )
+    answerPlan([alpha, beta])
+    expect(screen.getByText('1 hidden by filter')).toBeInTheDocument()
+  })
+
+  it('hidden markers survive switching tabs while the dialog is open', async () => {
+    await openProjects()
+    const alpha = art('/r/alpha', 500)
+    const beta = art('/r/beta', 300)
+    act(() => {
+      emit({ event: 'item', tab: 'projects', item: alpha })
+      emit({ event: 'item', tab: 'projects', item: beta })
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Select all' }))
+    fireEvent.change(screen.getByLabelText('Search projects'), { target: { value: 'beta' } })
+    fireEvent.click(screen.getByRole('button', { name: /Free up/ }))
+    answerPlan([alpha, beta])
+    fireEvent.keyDown(window, { key: '1', ctrlKey: true })
+    expect(screen.getByText('1 hidden by filter')).toBeInTheDocument()
+  })
+
+  it('closes the plan without cleaning when excludes change while it is open', async () => {
+    await openProjects()
+    const a = art('/r/a', 500)
+    const b = art('/r/b', 100)
+    act(() => {
+      emit({ event: 'item', tab: 'projects', item: a })
+      emit({ event: 'item', tab: 'projects', item: b })
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Select all' }))
+    fireEvent.click(screen.getByRole('button', { name: /Free up/ }))
+    answerPlan([a, b])
+    expect(screen.getByRole('dialog')).toBeInTheDocument()
+    send.mockClear()
+    // keyboard can reach Exclude behind the overlay; jsdom click ignores it
+    fireEvent.click(screen.getAllByLabelText(/^Exclude from scans/)[0])
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(send.mock.calls.some((c) => c[0].cmd === 'clean')).toBe(false)
+  })
+
   it('disables Free up while a plan is open or a clean is pending', async () => {
     await openProjects()
     const a = art('/r/a', 500)

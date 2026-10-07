@@ -250,6 +250,26 @@ export default function App() {
     () => t.items.filter((i) => !isExcluded(i.path, excludes)),
     [t.items, excludes],
   )
+  // Dialog markers follow the Projects slice, not the active tab (the dialog is global).
+  const hiddenIds = useMemo(
+    () =>
+      hiddenSelectedIds(
+        s.projects.items.filter((i) => !isExcluded(i.path, excludes)),
+        s.projects.selection,
+        projectsFilter,
+        projectsRoot.current,
+      ),
+    [s.projects.items, s.projects.selection, excludes, projectsFilter],
+  )
+  // The plan ids are frozen; an exclude made while it is open would still be
+  // deleted. Close the plan on any real change of the excludes array.
+  const prevExcludes = useRef(excludes)
+  useEffect(() => {
+    if (prevExcludes.current === excludes) return
+    prevExcludes.current = excludes
+    if (s.cleanPlan) dispatch({ type: 'closePlan' })
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [excludes])
   const setSelection = (sel: Set<string>) => dispatch({ type: 'setSelection', selection: sel })
   const onToggle = (id: string) => {
     touched.current[s.tab] = true
@@ -546,7 +566,7 @@ export default function App() {
         <CleanConfirmDialog
           key={s.cleanPlan.planId}
           plan={s.cleanPlan}
-          hiddenIds={hiddenSelectedIds(items, t.selection, projectsFilter, projectsRoot.current)}
+          hiddenIds={hiddenIds}
           onCancel={() => dispatch({ type: 'closePlan' })}
           onConfirm={confirmProjectsClean}
         />
