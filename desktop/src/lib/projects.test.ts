@@ -9,7 +9,7 @@ import {
   buildKindGroups,
   checkState,
   agoLabel,
-  nestedProjectCount,
+  nestedCounts,
   excludeTitle,
   hiddenSelected,
 } from './projects'
@@ -180,19 +180,35 @@ describe('agoLabel', () => {
   })
 })
 
-describe('nestedProjectCount / excludeTitle', () => {
+describe('nestedCounts / excludeTitle', () => {
   const items = [
     art('/r/app/node_modules', '/r/app', 'node_modules'),
     art('/r/app/sub/node_modules', '/r/app/sub', 'node_modules'),
     art('/r/app2/node_modules', '/r/app2', 'node_modules'),
   ]
   it('counts only true descendants, not string-prefix siblings', () => {
-    expect(nestedProjectCount(items, '/r/app')).toBe(1)
-    expect(nestedProjectCount(items, '/r/app2')).toBe(0)
+    const counts = nestedCounts(items)
+    expect(counts.get('/r/app')).toBe(1)
+    expect(counts.get('/r/app2') ?? 0).toBe(0)
+    expect(counts.get('/r/app/sub') ?? 0).toBe(0)
   })
   it('words the exclude tooltip', () => {
-    expect(excludeTitle(items, '/r/app')).toBe('Exclude from scans (also hides 1 nested project)')
-    expect(excludeTitle(items, '/r/app2')).toBe('Exclude from scans')
+    expect(excludeTitle(1)).toBe('Exclude from scans (also hides 1 nested project)')
+    expect(excludeTitle(3)).toBe('Exclude from scans (also hides 3 nested projects)')
+    expect(excludeTitle(0)).toBe('Exclude from scans')
+  })
+})
+
+describe('buildKindGroups name sort', () => {
+  it('sorts rows by displayed project name, not artifact parent label', () => {
+    const items = [
+      art('/r/mono/packages/x/dist', '/r/mono', 'dist'),
+      art('/r/zeta/dist', '/r/zeta', 'dist'),
+      art('/r/alpha/dist', '/r/alpha', 'dist'),
+    ]
+    items[0].label = 'x'
+    const g = buildKindGroups(items, new Set(), { ...O, sort: 'name' })
+    expect(g[0].items.map((i) => splitDir(projectDirOf(i)).name)).toEqual(['alpha', 'mono', 'zeta'])
   })
 })
 

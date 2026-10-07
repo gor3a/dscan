@@ -10,6 +10,7 @@ import {
   checkState,
   excludeTitle,
   hiddenSelected,
+  nestedCounts,
   projectDirOf,
   splitDir,
   type ProjectsLayout,
@@ -73,9 +74,10 @@ export function ProjectsView({
     [items, selection, filter, sort, root],
   )
   const groups = useMemo(
-    () => buildKindGroups(items, selection, { filter, sort, root }),
-    [items, selection, filter, sort, root],
+    () => (view === 'kind' ? buildKindGroups(items, selection, { filter, sort, root }) : []),
+    [view, items, selection, filter, sort, root],
   )
+  const nested = useMemo(() => nestedCounts(items), [items])
   const visible = useMemo(() => projects.flatMap((p) => p.items), [projects])
   const hidden = hiddenSelected(items, visible, selection)
   const selectedCount = items.filter((i) => selection.has(i.id)).length
@@ -163,7 +165,7 @@ export function ProjectsView({
               selection={selection}
               nowSecs={nowSecs}
               staleDays={staleDays}
-              excludeTitle={excludeTitle(items, p.dir)}
+              excludeTitle={excludeTitle(nested.get(p.dir) ?? 0)}
               onToggleOpen={toggleOpen}
               onSelect={onSelect}
               onToggleItem={onToggle}
@@ -193,7 +195,7 @@ export function ProjectsView({
                     title={name}
                     subtitle={parent}
                     age={agoLabel(i.modified ?? 0, nowSecs, staleDays)}
-                    excludeTitle={excludeTitle(items, dir)}
+                    excludeTitle={excludeTitle(nested.get(dir) ?? 0)}
                     onToggle={onToggle}
                     onExclude={onExclude}
                   />

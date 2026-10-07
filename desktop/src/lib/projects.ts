@@ -107,17 +107,28 @@ export function buildProjects(items: ItemDTO[], sel: Selection, o: BuildOpts): P
   return out
 }
 
+// sortByProjectName orders rows by the project name they display (not the
+// artifact's parent-folder label, which differs for monorepo packages).
+function sortByProjectName(rows: ItemDTO[]): ItemDTO[] {
+  const key = (i: ItemDTO) => splitDir(projectDirOf(i)).name
+  return [...rows].sort(
+    (a, b) => key(a).localeCompare(key(b)) || projectDirOf(a).localeCompare(projectDirOf(b)),
+  )
+}
+
 export function buildKindGroups(items: ItemDTO[], sel: Selection, o: BuildOpts): KindGroup[] {
   const byKind = new Map<string, ItemDTO[]>()
   for (const i of items) {
     if (!matchesFilter(i, o.filter, o.root)) continue
     const k = i.kind ?? 'node_modules'
-    byKind.set(k, [...(byKind.get(k) ?? []), i])
+    const rows = byKind.get(k)
+    if (rows) rows.push(i)
+    else byKind.set(k, [i])
   }
   return [...byKind.entries()]
     .map(([kind, rows]) => ({
       kind,
-      items: sortItems(rows, o.sort),
+      items: o.sort === 'name' ? sortByProjectName(rows) : sortItems(rows, o.sort),
       bytes: rows.reduce((n, i) => n + i.bytes, 0),
       selected: rows.filter((i) => sel.has(i.id)).length,
     }))
@@ -139,21 +150,26 @@ export function agoLabel(modified: number, nowSecs: number, staleDays: number): 
   return { text: 'today', stale }
 }
 
-// nestedProjectCount counts distinct projects strictly inside dir; excluding dir
-// hides them too because exclusion matches by path prefix.
-export function nestedProjectCount(items: ItemDTO[], dir: string): number {
+// nestedCounts maps each directory to the number of distinct projects strictly
+// inside it; excluding a dir hides them too because exclusion matches by path
+// prefix. Built once per items so lookups are O(1).
+export function nestedCounts(items: ItemDTO[]): Map<string, number> {
   const dirs = new Set<string>()
-  for (const i of items) {
-    const d = projectDirOf(i)
-    if (d !== dir && d.startsWith(dir + '/')) dirs.add(d)
+  for (const i of items) dirs.add(projectDirOf(i))
+  const counts = new Map<string, number>()
+  for (const d of dirs) {
+    let a = d
+    for (let idx = a.lastIndexOf('/'); idx > 0; idx = a.lastIndexOf('/')) {
+      a = a.slice(0, idx)
+      counts.set(a, (counts.get(a) ?? 0) + 1)
+    }
   }
-  return dirs.size
+  return counts
 }
 
-export function excludeTitle(items: ItemDTO[], dir: string): string {
-  const n = nestedProjectCount(items, dir)
-  return n > 0
-    ? `Exclude from scans (also hides ${n} nested project${n === 1 ? '' : 's'})`
+export function excludeTitle(nested: number): string {
+  return nested > 0
+    ? `Exclude from scans (also hides ${nested} nested project${nested === 1 ? '' : 's'})`
     : 'Exclude from scans'
 }
 
