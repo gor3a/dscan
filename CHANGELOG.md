@@ -19,6 +19,15 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - **Projects tab grouping and selection.** Artifacts are grouped by project into
   expandable cards, with search, Select all / none / stale (visible cards only),
   and a By project / By kind toggle. The view and sort order are persisted.
+- **Projects delete confirmation.** The Projects tab now asks before deleting,
+  listing the artifacts and their sizes (including selected items a search
+  filter is hiding). Esc closes dialogs.
+
+### Changed
+
+- Cleaning on the Projects tab no longer stops processes that are using the
+  files (an opt-in comes in a follow-up). Projects commands only act on
+  projects-tab items.
 
 ### Fixed
 
