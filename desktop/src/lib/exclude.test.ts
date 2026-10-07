@@ -31,4 +31,15 @@ describe('excludeTargetFor', () => {
     ).toBe('/u/dev/app')
     expect(excludeTargetFor({ ...base, path: '/u/.npm' })).toBe('/u/.npm')
   })
+
+  it('prefers the engine-resolved project root over the artifact parent', () => {
+    expect(
+      excludeTargetFor({
+        ...base,
+        path: '/u/dev/mono/packages/x/dist',
+        kind: 'dist',
+        project: '/u/dev/mono',
+      }),
+    ).toBe('/u/dev/mono')
+  })
 })
