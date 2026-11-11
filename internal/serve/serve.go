@@ -54,7 +54,7 @@ func Run(in io.Reader, out io.Writer, goos, home string) error {
 		case "map":
 			s.startMap(req)
 		case "clean":
-			s.startClean(req.Tab, req.IDs, req.DryRun, req.KillLockers)
+			s.startClean(req.Tab, req.IDs, req.DryRun)
 		case "cleanPlan":
 			s.startCleanPlan(req)
 		case "trash":
@@ -318,7 +318,7 @@ func (s *server) startCleanPlan(req Request) {
 	}()
 }
 
-func (s *server) startClean(tab string, ids []string, dryRun, kill bool) {
+func (s *server) startClean(tab string, ids []string, dryRun bool) {
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
@@ -326,20 +326,12 @@ func (s *server) startClean(tab string, ids []string, dryRun, kill bool) {
 		// far, so the user can clean found items while the scan keeps running.
 		s.mu.Lock()
 		var items []rules.Item
-		var paths []string
 		for _, id := range ids {
 			if it, ok := s.byID[id]; ok && s.inScope(tab, id) {
 				items = append(items, it)
-				if it.Path != "" {
-					paths = append(paths, it.Path)
-				}
 			}
 		}
 		s.mu.Unlock()
-
-		if kill && !dryRun {
-			killLockers(paths)
-		}
 
 		res := clean.Run(items, clean.Options{DryRun: dryRun})
 

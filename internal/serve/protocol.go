@@ -29,18 +29,17 @@ type ItemDTO struct {
 
 // Request is a command from the GUI (main → sidecar stdin).
 type Request struct {
-	Cmd         string   `json:"cmd"`         // scan|map|clean|trash|cancel
-	Tab         string   `json:"tab"`         // cleanup|projects|map|apps: which tab the command targets
-	Kind        string   `json:"kind"`        // scan: "caches" (default) | "projects"
-	Root        string   `json:"root"`        // scan/map: folder to search
-	Path        string   `json:"path"`        // trash: path to move to Trash
-	Excludes    []string `json:"excludes"`    // scan/map: skip these path prefixes
-	System      bool     `json:"system"`      // scan: include system dirs
-	IDs         []string `json:"ids"`         // clean: which items
-	DryRun      bool     `json:"dryRun"`      // clean: preview only
-	KillLockers bool     `json:"killLockers"` // clean: SIGTERM processes holding the paths first
-	Paths       []string `json:"paths"`       // uninstall: paths to move to Trash
-	PlanID      string   `json:"planId"`      // cleanPlan: client id echoed on every plan event
+	Cmd      string   `json:"cmd"`      // scan|map|clean|trash|cancel
+	Tab      string   `json:"tab"`      // cleanup|projects|map|apps: which tab the command targets
+	Kind     string   `json:"kind"`     // scan: "caches" (default) | "projects"
+	Root     string   `json:"root"`     // scan/map: folder to search
+	Path     string   `json:"path"`     // trash: path to move to Trash
+	Excludes []string `json:"excludes"` // scan/map: skip these path prefixes
+	System   bool     `json:"system"`   // scan: include system dirs
+	IDs      []string `json:"ids"`      // clean: which items
+	DryRun   bool     `json:"dryRun"`   // clean: preview only
+	Paths    []string `json:"paths"`    // uninstall: paths to move to Trash
+	PlanID   string   `json:"planId"`   // cleanPlan: client id echoed on every plan event
 }
 
 // Event is an outbound message (sidecar → main stdout). Only the fields

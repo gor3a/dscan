@@ -349,12 +349,12 @@ export default function App() {
     window.dscan.send({ cmd: 'cleanPlan', tab: 'projects', ids, planId })
   }
   // Deletes exactly the ids the user was shown (frozen in the plan), not the
-  // live selection. killLockers stays off until the phase 2B opt-in exists.
+  // live selection.
   const confirmProjectsClean = (ids: string[]) => {
     dispatch({ type: 'closePlan' })
     pendingCount.current = ids.length
     dispatch({ type: 'startClean', ids })
-    window.dscan.send({ cmd: 'clean', ids, killLockers: false, tab: 'projects' })
+    window.dscan.send({ cmd: 'clean', ids, tab: 'projects' })
   }
   const onChangeFolder = async () => {
     const dir = await window.dscan.pickFolder()

@@ -96,12 +96,8 @@ describe('App projects clean path', () => {
     fireEvent.click(screen.getByRole('button', { name: /Delete permanently/ }))
 
     expect(send).toHaveBeenCalledTimes(1)
-    expect(send.mock.calls[0][0]).toMatchObject({
-      cmd: 'clean',
-      tab: 'projects',
-      ids: [b.id],
-      killLockers: false,
-    })
+    expect(send.mock.calls[0][0]).toMatchObject({ cmd: 'clean', tab: 'projects', ids: [b.id] })
+    expect(send.mock.calls[0][0]).not.toHaveProperty('killLockers')
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
   })
 
@@ -137,7 +133,8 @@ describe('App projects clean path', () => {
     fireEvent.click(screen.getByRole('button', { name: /Delete permanently/ }))
     expect(send).toHaveBeenCalledTimes(1)
     const msg = send.mock.calls[0][0]
-    expect(msg).toMatchObject({ cmd: 'clean', tab: 'projects', killLockers: false })
+    expect(msg).toMatchObject({ cmd: 'clean', tab: 'projects' })
+    expect(msg).not.toHaveProperty('killLockers')
     expect(msg.ids).toEqual([a.id])
     expect(msg.ids).not.toContain(c.id)
   })
