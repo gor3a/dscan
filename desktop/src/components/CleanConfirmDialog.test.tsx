@@ -22,6 +22,10 @@ const plan = (over: Partial<CleanPlanState> = {}): CleanPlanState => ({
   missing: 0,
   itemsReceived: false,
   done: false,
+  git: {},
+  gitReceived: true,
+  procs: [],
+  procsStatus: 'ok',
   ...over,
 })
 const ready = (over: Partial<CleanPlanState> = {}) =>

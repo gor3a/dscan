@@ -59,6 +59,20 @@ export interface TreeNode {
 // every scan/clean event so two concurrent scans never cross-contaminate.
 export type EventTab = 'cleanup' | 'projects' | 'map' | 'apps' | 'toolchains'
 
+export type GitState = 'dirty' | 'clean' | 'unknown'
+
+export interface PlanGit {
+  project: string
+  state: GitState
+}
+
+export interface PlanProc {
+  pid: number
+  name: string
+  fd: 'cwd' | 'open'
+  itemId: string // the plan item (artifact id) whose files the process is using
+}
+
 export type DscanEvent =
   | { event: 'disk'; tab?: EventTab; disk: Disk }
   | { event: 'item'; tab?: EventTab; item: ItemDTO }
@@ -67,7 +81,18 @@ export type DscanEvent =
   | { event: 'scanDone'; tab?: EventTab; reclaimable?: number }
   | { event: 'tree'; tab?: EventTab; path?: string; node: TreeNode | null }
   | { event: 'cleanResult'; tab?: EventTab; freed?: number; trashed?: number; errors?: string[] }
-  | { event: 'cleanPlan'; tab?: EventTab; planId: string; stage: 'items'; planItems?: PlanItem[]; missing?: number }
+  | {
+      event: 'cleanPlan'
+      tab?: EventTab
+      planId: string
+      stage: 'items' | 'git' | 'procs'
+      planItems?: PlanItem[]
+      missing?: number
+      git?: PlanGit[]
+      procs?: PlanProc[]
+      unavailable?: boolean
+      timedOut?: boolean
+    }
   | { event: 'cleanPlanDone'; tab?: EventTab; planId: string }
   | { event: 'error'; message: string }
   | { event: 'host'; tab?: EventTab; host: { arch: 'appleSilicon' | 'other' } }

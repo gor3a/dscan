@@ -62,10 +62,14 @@ type Event struct {
 	App         *AppDTO       `json:"app,omitempty"`
 	Host        *hostInfo     `json:"host,omitempty"`
 	Leftovers   []leftoverDTO `json:"leftovers,omitempty"`
-	PlanID      string        `json:"planId,omitempty"`    // cleanPlan/cleanPlanDone: echoes Request.PlanID
-	Stage       string        `json:"stage,omitempty"`     // cleanPlan: "items"
-	PlanItems   []planItem    `json:"planItems,omitempty"` // cleanPlan items stage
-	Missing     int           `json:"missing,omitempty"`   // cleanPlan items stage: ids not previewed
+	PlanID      string        `json:"planId,omitempty"`      // cleanPlan/cleanPlanDone: echoes Request.PlanID
+	Stage       string        `json:"stage,omitempty"`       // cleanPlan: "items"
+	PlanItems   []planItem    `json:"planItems,omitempty"`   // cleanPlan items stage
+	Missing     int           `json:"missing,omitempty"`     // cleanPlan items stage: ids not previewed
+	Git         []gitState    `json:"git,omitempty"`         // cleanPlan git stage
+	Procs       []procInfo    `json:"procs,omitempty"`       // cleanPlan procs stage
+	Unavailable bool          `json:"unavailable,omitempty"` // cleanPlan procs stage: lsof could not run
+	TimedOut    bool          `json:"timedOut,omitempty"`    // cleanPlan procs stage: the budget expired
 }
 
 // planItem is one artifact in a cleanPlan preview.
@@ -74,6 +78,20 @@ type planItem struct {
 	Path    string `json:"path"`
 	Bytes   int64  `json:"bytes"`
 	Project string `json:"project"`
+}
+
+// gitState is one project's git status in a cleanPlan git stage.
+type gitState struct {
+	Project string `json:"project"`
+	State   string `json:"state"` // dirty | clean | unknown
+}
+
+// procInfo is one process using files under a planned artifact.
+type procInfo struct {
+	PID    int    `json:"pid"`
+	Name   string `json:"name"`
+	FD     string `json:"fd"` // cwd | open
+	ItemID string `json:"itemId"`
 }
 
 type diskInfo struct {

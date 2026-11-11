@@ -209,6 +209,101 @@ describe('cleanPlan', () => {
       missing: 0,
       itemsReceived: false,
       done: false,
+      git: {},
+      gitReceived: false,
+      procs: [],
+      procsStatus: 'pending',
+    })
+  })
+
+  describe('git and procs stages', () => {
+    const itemsEvt = (s: ReturnType<typeof open>) =>
+      reduce(s, {
+        type: 'event',
+        event: { event: 'cleanPlan', tab: 'projects', planId: 'p1', stage: 'items', planItems: [planItem], missing: 1 },
+      })
+    const gitEvt = (s: ReturnType<typeof open>) =>
+      reduce(s, {
+        type: 'event',
+        event: { event: 'cleanPlan', tab: 'projects', planId: 'p1', stage: 'git', git: [{ project: '/r/a', state: 'dirty' }] },
+      })
+    const procsEvt = (s: ReturnType<typeof open>, extra: { unavailable?: boolean; timedOut?: boolean } = {}) =>
+      reduce(s, {
+        type: 'event',
+        event: {
+          event: 'cleanPlan',
+          tab: 'projects',
+          planId: 'p1',
+          stage: 'procs',
+          procs: [{ pid: 7, name: 'node', fd: 'cwd', itemId: 'a' }],
+          ...extra,
+        },
+      })
+
+    it('a git or procs stage never wipes items', () => {
+      let s = itemsEvt(open())
+      s = gitEvt(s)
+      s = procsEvt(s)
+      expect(s.cleanPlan?.items).toEqual([planItem])
+      expect(s.cleanPlan?.missing).toBe(1)
+      expect(s.cleanPlan?.itemsReceived).toBe(true)
+    })
+
+    it('merges the git stage on its own', () => {
+      const s = gitEvt(open())
+      expect(s.cleanPlan?.git).toEqual({ '/r/a': 'dirty' })
+      expect(s.cleanPlan?.gitReceived).toBe(true)
+      expect(s.cleanPlan?.itemsReceived).toBe(false)
+    })
+
+    it('an empty git stage (Go omits the field) still counts as received', () => {
+      const s = reduce(open(), {
+        type: 'event',
+        event: { event: 'cleanPlan', tab: 'projects', planId: 'p1', stage: 'git' },
+      })
+      expect(s.cleanPlan?.git).toEqual({})
+      expect(s.cleanPlan?.gitReceived).toBe(true)
+    })
+
+    it('maps the procs stage to ok, timedOut or unavailable', () => {
+      expect(procsEvt(open()).cleanPlan).toMatchObject({ procsStatus: 'ok', procs: [{ pid: 7 }] })
+      expect(procsEvt(open(), { timedOut: true }).cleanPlan?.procsStatus).toBe('timedOut')
+      expect(procsEvt(open(), { unavailable: true }).cleanPlan?.procsStatus).toBe('unavailable')
+    })
+
+    it('ignores an unknown stage', () => {
+      const base = open()
+      const s = reduce(base, {
+        type: 'event',
+        event: { event: 'cleanPlan', tab: 'projects', planId: 'p1', stage: 'bogus' as never },
+      })
+      expect(s).toBe(base)
+    })
+
+    it('ignores git/procs stages for another planId', () => {
+      const base = open()
+      const s = reduce(base, {
+        type: 'event',
+        event: { event: 'cleanPlan', tab: 'projects', planId: 'old', stage: 'git', git: [] },
+      })
+      expect(s).toBe(base)
+    })
+
+    it('done before the procs stage marks processes unavailable; git stays unreceived', () => {
+      const s = reduce(open(), { type: 'event', event: { event: 'cleanPlanDone', tab: 'projects', planId: 'p1' } })
+      expect(s.cleanPlan).toMatchObject({ done: true, procsStatus: 'unavailable', gitReceived: false })
+    })
+
+    it('done keeps a procs status that already arrived', () => {
+      let s = procsEvt(open(), { timedOut: true })
+      s = reduce(s, { type: 'event', event: { event: 'cleanPlanDone', tab: 'projects', planId: 'p1' } })
+      expect(s.cleanPlan?.procsStatus).toBe('timedOut')
+    })
+
+    it('a stage arriving after done still merges', () => {
+      let s = reduce(open(), { type: 'event', event: { event: 'cleanPlanDone', tab: 'projects', planId: 'p1' } })
+      s = gitEvt(s)
+      expect(s.cleanPlan).toMatchObject({ done: true, gitReceived: true, git: { '/r/a': 'dirty' } })
     })
   })
 

@@ -1,4 +1,4 @@
-import type { DscanEvent, Disk, ItemDTO, TreeNode, AppDTO, Leftover, PlanItem } from './lib/protocol'
+import type { DscanEvent, Disk, ItemDTO, TreeNode, AppDTO, Leftover, PlanItem, GitState, PlanProc } from './lib/protocol'
 import type { Selection } from './lib/selection'
 
 export type Tab = 'cleanup' | 'projects' | 'map' | 'apps' | 'schedule' | 'toolchains'
@@ -28,6 +28,10 @@ export interface CleanPlanState {
   missing: number
   itemsReceived: boolean
   done: boolean
+  git: Record<string, GitState> // project root -> status (only projects inside a repo)
+  gitReceived: boolean
+  procs: PlanProc[]
+  procsStatus: 'pending' | 'ok' | 'unavailable' | 'timedOut'
 }
 
 export interface TabState {
@@ -171,7 +175,18 @@ export function reduce(s: State, a: Action): State {
     case 'openPlan':
       return {
         ...s,
-        cleanPlan: { planId: a.planId, ids: a.ids, items: [], missing: 0, itemsReceived: false, done: false },
+        cleanPlan: {
+          planId: a.planId,
+          ids: a.ids,
+          items: [],
+          missing: 0,
+          itemsReceived: false,
+          done: false,
+          git: {},
+          gitReceived: false,
+          procs: [],
+          procsStatus: 'pending',
+        },
       }
     case 'closePlan':
       return { ...s, cleanPlan: null }
@@ -209,10 +224,35 @@ function applyEvent(s: State, e: DscanEvent): State {
   if (e.event === 'cleanPlan' || e.event === 'cleanPlanDone') {
     const p = s.cleanPlan
     if (!p || p.planId !== e.planId) return s
-    if (e.event === 'cleanPlanDone') return { ...s, cleanPlan: { ...p, done: true } }
-    return {
-      ...s,
-      cleanPlan: { ...p, items: e.planItems ?? [], missing: e.missing ?? 0, itemsReceived: true },
+    if (e.event === 'cleanPlanDone') {
+      // A procs stage that never arrived is "couldn't check", never "all clear".
+      return {
+        ...s,
+        cleanPlan: { ...p, done: true, procsStatus: p.procsStatus === 'pending' ? 'unavailable' : p.procsStatus },
+      }
+    }
+    switch (e.stage) {
+      case 'items':
+        return {
+          ...s,
+          cleanPlan: { ...p, items: e.planItems ?? [], missing: e.missing ?? 0, itemsReceived: true },
+        }
+      case 'git': {
+        const git: Record<string, GitState> = {}
+        for (const g of e.git ?? []) git[g.project] = g.state
+        return { ...s, cleanPlan: { ...p, git, gitReceived: true } }
+      }
+      case 'procs':
+        return {
+          ...s,
+          cleanPlan: {
+            ...p,
+            procs: e.procs ?? [],
+            procsStatus: e.unavailable ? 'unavailable' : e.timedOut ? 'timedOut' : 'ok',
+          },
+        }
+      default:
+        return s
     }
   }
 
