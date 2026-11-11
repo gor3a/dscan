@@ -218,7 +218,7 @@ func TestGitEnvStripsGitVarsAndHardens(t *testing.T) {
 			t.Errorf("env still contains %s", bad)
 		}
 	}
-	for _, want := range []string{"PATH=/bin", "HOME=/h", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1"} {
+	for _, want := range []string{"PATH=/bin", "HOME=/h", "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1"} {
 		if !strings.Contains(joined, "\n"+want+"\n") {
 			t.Errorf("env missing %s: %v", want, got)
 		}

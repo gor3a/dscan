@@ -123,6 +123,9 @@ func parseLsof(r io.Reader, targets []lsofTarget, self, parent int) []procInfo {
 		if parent > 1 && ppids[k.pid] == parent { // Electron's own helper processes
 			continue
 		}
+		if self > 0 && ppids[k.pid] == self { // our own children, e.g. the concurrent git status
+			continue
+		}
 		out = append(out, procInfo{PID: k.pid, Name: names[k.pid], FD: kind, ItemID: k.id})
 	}
 	sort.Slice(out, func(i, j int) bool {

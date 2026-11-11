@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -32,7 +33,7 @@ func TestParseLsofCwdBeatsOpenAndOutputIsSorted(t *testing.T) {
 			lf{"cwd", "/r/a/node_modules/pkg"},
 			lf{"3", "/somewhere/else"}) +
 		lsofProc(102, 1, "zsh", lf{"cwd", "/r/elsewhere"})
-	got := parseLsof(strings.NewReader(in), oneTarget, 1, 1)
+	got := parseLsof(strings.NewReader(in), oneTarget, 999, 1)
 	want := []procInfo{
 		{PID: 100, Name: "node", FD: "cwd", ItemID: "a"},
 		{PID: 101, Name: "vite", FD: "open", ItemID: "a"},
@@ -46,7 +47,7 @@ func TestParseLsofPrefixMatchesWholePathSegmentsOnly(t *testing.T) {
 	in := lsofProc(100, 1, "a", lf{"cwd", "/r/a/node_modules2/f"}) +
 		lsofProc(101, 1, "b", lf{"cwd", "/r/a/node_modules"}) + // the artifact itself
 		lsofProc(102, 1, "c", lf{"cwd", "/r/a/node_modules_old"})
-	got := parseLsof(strings.NewReader(in), oneTarget, 1, 1)
+	got := parseLsof(strings.NewReader(in), oneTarget, 999, 1)
 	if len(got) != 1 || got[0].PID != 101 {
 		t.Fatalf("only the exact artifact path may match, got %+v", got)
 	}
@@ -58,7 +59,7 @@ func TestParseLsofLongestTargetWins(t *testing.T) {
 		{ID: "inner", Path: "/r/a/node_modules/pkg/node_modules"},
 	}
 	in := lsofProc(100, 1, "node", lf{"cwd", "/r/a/node_modules/pkg/node_modules/x"})
-	got := parseLsof(strings.NewReader(in), targets, 1, 1)
+	got := parseLsof(strings.NewReader(in), targets, 999, 1)
 	if len(got) != 1 || got[0].ItemID != "inner" {
 		t.Fatalf("one file maps to the longest matching target, got %+v", got)
 	}
@@ -70,6 +71,7 @@ func TestParseLsofExcludesSelfParentAndHelpers(t *testing.T) {
 	in := lsofProc(self, 50, "dscan", f) +
 		lsofProc(parent, 1, "Electron", f) +
 		lsofProc(300, parent, "Electron Helper", f) + // sibling helper of ours
+		lsofProc(350, self, "git", f) + // our own child (concurrent git status)
 		lsofProc(400, 1, "node", f)
 	got := parseLsof(strings.NewReader(in), oneTarget, self, parent)
 	if len(got) != 1 || got[0].PID != 400 {
@@ -89,7 +91,7 @@ func TestParseLsofSkipsPpidRuleWhenParentIsInit(t *testing.T) {
 
 func TestParseLsofFieldOrderDoesNotMatter(t *testing.T) {
 	in := "p10\ncnode\nR5\nfcwd\nn/r/a/node_modules/x\n"
-	got := parseLsof(strings.NewReader(in), oneTarget, 1, 1)
+	got := parseLsof(strings.NewReader(in), oneTarget, 999, 1)
 	if len(got) != 1 || got[0].Name != "node" || got[0].FD != "cwd" {
 		t.Fatalf("got %+v", got)
 	}
@@ -98,17 +100,17 @@ func TestParseLsofFieldOrderDoesNotMatter(t *testing.T) {
 func TestParseLsofDropsTruncatedLastLine(t *testing.T) {
 	// lsof was killed mid-line: the last name is cut short and must not match
 	cut := "p10\nR1\ncnode\nfcwd\nn/r/a/node_modules"
-	if got := parseLsof(strings.NewReader(cut), oneTarget, 1, 1); len(got) != 0 {
+	if got := parseLsof(strings.NewReader(cut), oneTarget, 999, 1); len(got) != 0 {
 		t.Fatalf("a line without a newline is truncated and must be dropped, got %+v", got)
 	}
-	if got := parseLsof(strings.NewReader(cut+"\n"), oneTarget, 1, 1); len(got) != 1 {
+	if got := parseLsof(strings.NewReader(cut+"\n"), oneTarget, 999, 1); len(got) != 1 {
 		t.Fatalf("the same line with its newline must match, got %+v", got)
 	}
 }
 
 func TestParseLsofIgnoresUnparseablePid(t *testing.T) {
 	in := "pXYZ\nfcwd\nn/r/a/node_modules\n"
-	if got := parseLsof(strings.NewReader(in), oneTarget, 1, 1); len(got) != 0 {
+	if got := parseLsof(strings.NewReader(in), oneTarget, 999, 1); len(got) != 0 {
 		t.Fatalf("got %+v", got)
 	}
 }
@@ -129,19 +131,27 @@ func TestLockersOfNoItemsIsNotUnavailable(t *testing.T) {
 	}
 }
 
-// startSleeper runs `sleep` with dir as its working directory and reaps it on cleanup.
-func startSleeper(t *testing.T, dir string) *exec.Cmd {
+// startSleeper runs `sleep` with dir as its working directory and returns its
+// pid. The shell exits at once, so the sleeper is orphaned and is not a child
+// of the test process (lockersOf ignores the sidecar's own children).
+func startSleeper(t *testing.T, dir string) int {
 	t.Helper()
-	cmd := exec.Command("sleep", "30")
+	cmd := exec.Command("sh", "-c", "sleep 30 >/dev/null 2>&1 & echo $!")
 	cmd.Dir = dir
-	if err := cmd.Start(); err != nil {
+	out, err := cmd.Output()
+	if err != nil {
+		t.Fatal(err)
+	}
+	pid, err := strconv.Atoi(strings.TrimSpace(string(out)))
+	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() {
-		_ = cmd.Process.Kill()
-		_ = cmd.Wait()
+		if p, err := os.FindProcess(pid); err == nil {
+			_ = p.Kill()
+		}
 	})
-	return cmd
+	return pid
 }
 
 func findProc(procs []procInfo, pid int) (procInfo, bool) {
@@ -159,7 +169,7 @@ func TestLockersOfLiveCwd(t *testing.T) {
 	}
 	nm := filepath.Join(t.TempDir(), "app", "node_modules")
 	mkfile(t, filepath.Join(nm, "x", "f"), 8)
-	cmd := startSleeper(t, nm)
+	sleeper := startSleeper(t, nm)
 
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
@@ -167,9 +177,9 @@ func TestLockersOfLiveCwd(t *testing.T) {
 	if unavailable {
 		t.Fatal("lsof is installed but reported unavailable")
 	}
-	p, ok := findProc(procs, cmd.Process.Pid)
+	p, ok := findProc(procs, sleeper)
 	if !ok {
-		t.Fatalf("sleeper %d not listed in %+v", cmd.Process.Pid, procs)
+		t.Fatalf("sleeper %d not listed in %+v", sleeper, procs)
 	}
 	if p.FD != "cwd" || p.Name != "sleep" || p.ItemID != "id1" {
 		t.Errorf("got %+v", p)
@@ -183,7 +193,7 @@ func TestLockersOfMatchesThroughASymlinkedParent(t *testing.T) {
 	realRoot := t.TempDir()
 	nm := filepath.Join(realRoot, "app", "node_modules")
 	mkfile(t, filepath.Join(nm, "x", "f"), 8)
-	cmd := startSleeper(t, nm)
+	sleeper := startSleeper(t, nm)
 
 	link := filepath.Join(t.TempDir(), "link")
 	if err := os.Symlink(realRoot, link); err != nil {
@@ -194,7 +204,7 @@ func TestLockersOfMatchesThroughASymlinkedParent(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
 	defer cancel()
 	procs, _ := lockersOf(ctx, []planItem{{ID: "id1", Path: viaLink}})
-	if _, ok := findProc(procs, cmd.Process.Pid); !ok {
+	if _, ok := findProc(procs, sleeper); !ok {
 		t.Fatalf("lsof prints resolved paths; a symlinked plan path must still match, got %+v", procs)
 	}
 }

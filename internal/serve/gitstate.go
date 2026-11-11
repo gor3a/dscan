@@ -123,14 +123,15 @@ func runGitStatus(ctx context.Context, root string) (string, error) {
 // gitEnv returns env without any GIT_* variable (Electron or a dev shell may
 // export GIT_DIR/GIT_WORK_TREE/GIT_INDEX_FILE/GIT_CONFIG_PARAMETERS that would
 // point git at the wrong repo) plus settings that keep git non-interactive and
-// independent of system config.
+// independent of system config (GIT_NO_LAZY_FETCH=1 keeps partial clones from
+// fetching over the network during status; git < 2.45 ignores it).
 func gitEnv(env []string) []string {
-	out := make([]string, 0, len(env)+2)
+	out := make([]string, 0, len(env)+3)
 	for _, kv := range env {
 		if strings.HasPrefix(kv, "GIT_") {
 			continue
 		}
 		out = append(out, kv)
 	}
-	return append(out, "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1")
+	return append(out, "GIT_TERMINAL_PROMPT=0", "GIT_CONFIG_NOSYSTEM=1", "GIT_NO_LAZY_FETCH=1")
 }
