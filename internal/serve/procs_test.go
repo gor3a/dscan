@@ -1,0 +1,200 @@
+package serve
+
+import (
+	"context"
+	"fmt"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+type lf struct{ fd, name string }
+
+// lsofProc renders one process in `lsof -F pcRfn` form.
+func lsofProc(pid, ppid int, cmd string, files ...lf) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "p%d\nR%d\nc%s\n", pid, ppid, cmd)
+	for _, f := range files {
+		fmt.Fprintf(&b, "f%s\nn%s\n", f.fd, f.name)
+	}
+	return b.String()
+}
+
+var oneTarget = []lsofTarget{{ID: "a", Path: "/r/a/node_modules"}}
+
+func TestParseLsofCwdBeatsOpenAndOutputIsSorted(t *testing.T) {
+	in := lsofProc(101, 1, "vite", lf{"12", "/r/a/node_modules/.vite/f"}) +
+		lsofProc(100, 1, "node",
+			lf{"12", "/r/a/node_modules/pkg/index.js"},
+			lf{"cwd", "/r/a/node_modules/pkg"},
+			lf{"3", "/somewhere/else"}) +
+		lsofProc(102, 1, "zsh", lf{"cwd", "/r/elsewhere"})
+	got := parseLsof(strings.NewReader(in), oneTarget, 1, 1)
+	want := []procInfo{
+		{PID: 100, Name: "node", FD: "cwd", ItemID: "a"},
+		{PID: 101, Name: "vite", FD: "open", ItemID: "a"},
+	}
+	if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+		t.Fatalf("got %+v, want %+v", got, want)
+	}
+}
+
+func TestParseLsofPrefixMatchesWholePathSegmentsOnly(t *testing.T) {
+	in := lsofProc(100, 1, "a", lf{"cwd", "/r/a/node_modules2/f"}) +
+		lsofProc(101, 1, "b", lf{"cwd", "/r/a/node_modules"}) + // the artifact itself
+		lsofProc(102, 1, "c", lf{"cwd", "/r/a/node_modules_old"})
+	got := parseLsof(strings.NewReader(in), oneTarget, 1, 1)
+	if len(got) != 1 || got[0].PID != 101 {
+		t.Fatalf("only the exact artifact path may match, got %+v", got)
+	}
+}
+
+func TestParseLsofLongestTargetWins(t *testing.T) {
+	targets := []lsofTarget{
+		{ID: "outer", Path: "/r/a/node_modules"},
+		{ID: "inner", Path: "/r/a/node_modules/pkg/node_modules"},
+	}
+	in := lsofProc(100, 1, "node", lf{"cwd", "/r/a/node_modules/pkg/node_modules/x"})
+	got := parseLsof(strings.NewReader(in), targets, 1, 1)
+	if len(got) != 1 || got[0].ItemID != "inner" {
+		t.Fatalf("one file maps to the longest matching target, got %+v", got)
+	}
+}
+
+func TestParseLsofExcludesSelfParentAndHelpers(t *testing.T) {
+	const self, parent = 100, 200
+	f := lf{"cwd", "/r/a/node_modules"}
+	in := lsofProc(self, 50, "dscan", f) +
+		lsofProc(parent, 1, "Electron", f) +
+		lsofProc(300, parent, "Electron Helper", f) + // sibling helper of ours
+		lsofProc(400, 1, "node", f)
+	got := parseLsof(strings.NewReader(in), oneTarget, self, parent)
+	if len(got) != 1 || got[0].PID != 400 {
+		t.Fatalf("only the unrelated process may remain, got %+v", got)
+	}
+}
+
+func TestParseLsofSkipsPpidRuleWhenParentIsInit(t *testing.T) {
+	f := lf{"cwd", "/r/a/node_modules"}
+	// an orphaned sidecar has parent pid 1; every launchd/init child has ppid 1
+	in := lsofProc(500, 1, "node", f)
+	got := parseLsof(strings.NewReader(in), oneTarget, 100, 1)
+	if len(got) != 1 || got[0].PID != 500 {
+		t.Fatalf("ppid==1 must not exclude real processes when our parent is 1, got %+v", got)
+	}
+}
+
+func TestParseLsofFieldOrderDoesNotMatter(t *testing.T) {
+	in := "p10\ncnode\nR5\nfcwd\nn/r/a/node_modules/x\n"
+	got := parseLsof(strings.NewReader(in), oneTarget, 1, 1)
+	if len(got) != 1 || got[0].Name != "node" || got[0].FD != "cwd" {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestParseLsofDropsTruncatedLastLine(t *testing.T) {
+	// lsof was killed mid-line: the last name is cut short and must not match
+	cut := "p10\nR1\ncnode\nfcwd\nn/r/a/node_modules"
+	if got := parseLsof(strings.NewReader(cut), oneTarget, 1, 1); len(got) != 0 {
+		t.Fatalf("a line without a newline is truncated and must be dropped, got %+v", got)
+	}
+	if got := parseLsof(strings.NewReader(cut+"\n"), oneTarget, 1, 1); len(got) != 1 {
+		t.Fatalf("the same line with its newline must match, got %+v", got)
+	}
+}
+
+func TestParseLsofIgnoresUnparseablePid(t *testing.T) {
+	in := "pXYZ\nfcwd\nn/r/a/node_modules\n"
+	if got := parseLsof(strings.NewReader(in), oneTarget, 1, 1); len(got) != 0 {
+		t.Fatalf("got %+v", got)
+	}
+}
+
+func TestLockersOfUnavailableWhenLsofCannotRun(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("PATH", "") // lsof cannot be found
+	procs, unavailable := lockersOf(context.Background(), []planItem{{ID: "a", Path: dir}})
+	if !unavailable || len(procs) != 0 {
+		t.Fatalf("procs=%+v unavailable=%v, want none and unavailable", procs, unavailable)
+	}
+}
+
+func TestLockersOfNoItemsIsNotUnavailable(t *testing.T) {
+	procs, unavailable := lockersOf(context.Background(), nil)
+	if unavailable || procs != nil {
+		t.Fatalf("procs=%+v unavailable=%v", procs, unavailable)
+	}
+}
+
+// startSleeper runs `sleep` with dir as its working directory and reaps it on cleanup.
+func startSleeper(t *testing.T, dir string) *exec.Cmd {
+	t.Helper()
+	cmd := exec.Command("sleep", "30")
+	cmd.Dir = dir
+	if err := cmd.Start(); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		_ = cmd.Process.Kill()
+		_ = cmd.Wait()
+	})
+	return cmd
+}
+
+func findProc(procs []procInfo, pid int) (procInfo, bool) {
+	for _, p := range procs {
+		if p.PID == pid {
+			return p, true
+		}
+	}
+	return procInfo{}, false
+}
+
+func TestLockersOfLiveCwd(t *testing.T) {
+	if _, err := exec.LookPath("lsof"); err != nil {
+		t.Skip("lsof not installed")
+	}
+	nm := filepath.Join(t.TempDir(), "app", "node_modules")
+	mkfile(t, filepath.Join(nm, "x", "f"), 8)
+	cmd := startSleeper(t, nm)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	procs, unavailable := lockersOf(ctx, []planItem{{ID: "id1", Path: nm}})
+	if unavailable {
+		t.Fatal("lsof is installed but reported unavailable")
+	}
+	p, ok := findProc(procs, cmd.Process.Pid)
+	if !ok {
+		t.Fatalf("sleeper %d not listed in %+v", cmd.Process.Pid, procs)
+	}
+	if p.FD != "cwd" || p.Name != "sleep" || p.ItemID != "id1" {
+		t.Errorf("got %+v", p)
+	}
+}
+
+func TestLockersOfMatchesThroughASymlinkedParent(t *testing.T) {
+	if _, err := exec.LookPath("lsof"); err != nil {
+		t.Skip("lsof not installed")
+	}
+	realRoot := t.TempDir()
+	nm := filepath.Join(realRoot, "app", "node_modules")
+	mkfile(t, filepath.Join(nm, "x", "f"), 8)
+	cmd := startSleeper(t, nm)
+
+	link := filepath.Join(t.TempDir(), "link")
+	if err := os.Symlink(realRoot, link); err != nil {
+		t.Fatal(err)
+	}
+	viaLink := filepath.Join(link, "app", "node_modules") // the scan could have walked this path
+
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	procs, _ := lockersOf(ctx, []planItem{{ID: "id1", Path: viaLink}})
+	if _, ok := findProc(procs, cmd.Process.Pid); !ok {
+		t.Fatalf("lsof prints resolved paths; a symlinked plan path must still match, got %+v", procs)
+	}
+}
