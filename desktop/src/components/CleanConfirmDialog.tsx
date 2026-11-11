@@ -14,6 +14,9 @@ const baseName = (path: string) => path.slice(path.lastIndexOf('/') + 1)
 
 const btn = 'flex-1 rounded-xl px-4 py-2.5 font-semibold'
 
+const noLongerInScope = (n: number) =>
+  `${plural(n, 'selected item')} ${n === 1 ? 'is' : 'are'} no longer in the scan and will be skipped`
+
 export function CleanConfirmDialog({
   plan,
   hiddenIds,
@@ -52,10 +55,23 @@ export function CleanConfirmDialog({
     return [...by.values()].sort((a, b) => b.bytes - a.bytes)
   }, [plan.items, hiddenIds])
 
+  const projectOf = useMemo(() => new Map(plan.items.map((i) => [i.id, i.project])), [plan.items])
+
   const total = plan.items.reduce((n, i) => n + i.bytes, 0)
   const failed = !plan.done && timedOut
   const empty = plan.itemsReceived && plan.done && plan.items.length === 0
   const canDelete = plan.itemsReceived && plan.done && plan.items.length > 0
+
+  const dirtyCount = projects.filter((p) => plan.git[p.dir] === 'dirty').length
+  const pidCount = new Set(plan.procs.map((p) => p.pid)).size
+  const checking = plan.itemsReceived && !plan.done && (!plan.gitReceived || plan.procsStatus === 'pending')
+  const procsNote =
+    plan.procsStatus === 'unavailable' || (plan.procsStatus === 'timedOut' && plan.procs.length === 0)
+      ? "Couldn't check which processes are using these files"
+      : plan.procsStatus === 'timedOut'
+        ? 'Process list may be incomplete'
+        : null
+  const gitNote = plan.done && !plan.gitReceived
 
   if (failed || empty) {
     return (
@@ -69,16 +85,10 @@ export function CleanConfirmDialog({
             : 'None of the selected items are in the scan any more. Rescan and select again.'}
         </p>
         {plan.missing > 0 && !failed && (
-          <p className="mt-2 text-[13px] text-ink-soft">
-            {`${plural(plan.missing, 'selected item')} ${plan.missing === 1 ? 'is' : 'are'} no longer in the scan and will be skipped`}
-          </p>
+          <p className="mt-2 text-[13px] text-ink-soft">{noLongerInScope(plan.missing)}</p>
         )}
         <div className="mt-5 flex">
-          <button
-            autoFocus
-            onClick={onCancel}
-            className={`${btn} border border-line text-ink`}
-          >
+          <button autoFocus onClick={onCancel} className={`${btn} border border-line text-ink`}>
             Close
           </button>
         </div>
@@ -99,10 +109,27 @@ export function CleanConfirmDialog({
         </p>
       )}
       {plan.missing > 0 && plan.itemsReceived && (
-        <p className="mt-2 text-[13px] text-review">
-          {`${plural(plan.missing, 'selected item')} ${plan.missing === 1 ? 'is' : 'are'} no longer in the scan and will be skipped`}
-        </p>
+        <p className="mt-2 text-[13px] text-review">{noLongerInScope(plan.missing)}</p>
       )}
+
+      {checking && (
+        <p className="mt-2 text-[12.5px] text-ink-soft">Checking git status and running processes…</p>
+      )}
+      {(dirtyCount > 0 || pidCount > 0) && (
+        <div className="mt-3 space-y-1 rounded-xl bg-review-bg px-3 py-2 text-[12.5px] text-review">
+          {dirtyCount > 0 && (
+            <p>{`${plural(dirtyCount, 'project')} ${dirtyCount === 1 ? 'has' : 'have'} uncommitted changes`}</p>
+          )}
+          {pidCount > 0 && (
+            <>
+              <p>{`${pidCount} ${pidCount === 1 ? 'process is' : 'processes are'} using these files`}</p>
+              <p>Deleting files that running programs have open can crash them or make them recreate the files.</p>
+            </>
+          )}
+        </div>
+      )}
+      {procsNote && <p className="mt-2 text-[12.5px] text-ink-soft">{procsNote}</p>}
+      {gitNote && <p className="mt-2 text-[12.5px] text-ink-soft">Couldn't check git status</p>}
 
       {plan.itemsReceived && (
         <ul className="mt-4 max-h-72 overflow-y-auto rounded-xl border border-line">
@@ -123,11 +150,29 @@ export function CleanConfirmDialog({
                     {`${p.hidden} hidden by filter`}
                   </span>
                 )}
+                {plan.git[p.dir] === 'dirty' && (
+                  <span className="ml-2 rounded-md bg-review-bg px-1.5 py-0.5 text-[10.5px] text-review">
+                    uncommitted changes
+                  </span>
+                )}
               </span>
               <span className="shrink-0 text-[11px] text-ink-soft">{plural(p.count, 'artifact')}</span>
               <span className="w-16 shrink-0 text-right font-mono text-[12.5px] tnum text-ink-soft">
                 {humanBytes(p.bytes)}
               </span>
+            </li>
+          ))}
+        </ul>
+      )}
+
+      {plan.procs.length > 0 && (
+        <ul className="mt-3 max-h-40 overflow-y-auto rounded-xl border border-line">
+          {plan.procs.map((p) => (
+            <li
+              key={`${p.pid}-${p.itemId}`}
+              className="border-b border-line px-3 py-1.5 font-mono text-[11.5px] text-ink-soft last:border-b-0"
+            >
+              {`${p.name} (${p.pid}) · ${p.fd === 'cwd' ? 'working directory' : 'open file'} · ${splitDir(projectOf.get(p.itemId) ?? '').name}`}
             </li>
           ))}
         </ul>
