@@ -224,4 +224,36 @@ describe('App projects clean path', () => {
     expect(screen.getByRole('button', { name: /Free up/ })).toBeDisabled()
     act(() => emit({ event: 'cleanResult', tab: 'projects', freed: 500 }))
   })
+
+  it('still confirms exactly the plan ids when the plan carries git and process warnings', async () => {
+    await openProjects()
+    const a = art('/r/a', 500)
+    act(() => emit({ event: 'item', tab: 'projects', item: a }))
+    fireEvent.click(screen.getByRole('button', { name: 'Select all' }))
+    send.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: /Free up/ }))
+    const req = send.mock.calls.find((c) => c[0].cmd === 'cleanPlan')![0]
+    act(() => {
+      emit({ event: 'cleanPlan', tab: 'projects', planId: req.planId, stage: 'items', planItems: [planOf(a)], missing: 0 })
+      emit({ event: 'cleanPlan', tab: 'projects', planId: req.planId, stage: 'git', git: [{ project: '/r/a', state: 'dirty' }] })
+      emit({
+        event: 'cleanPlan',
+        tab: 'projects',
+        planId: req.planId,
+        stage: 'procs',
+        procs: [{ pid: 7, name: 'node', fd: 'cwd', itemId: a.id }],
+      })
+      emit({ event: 'cleanPlanDone', tab: 'projects', planId: req.planId })
+    })
+
+    expect(screen.getByText('1 project has uncommitted changes')).toBeInTheDocument()
+    expect(screen.getByText('1 process is using these files')).toBeInTheDocument()
+
+    send.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: /Delete permanently/ }))
+    expect(send).toHaveBeenCalledTimes(1)
+    const msg = send.mock.calls[0][0]
+    expect(msg.ids).toEqual([a.id])
+    expect(msg).not.toHaveProperty('killLockers')
+  })
 })
