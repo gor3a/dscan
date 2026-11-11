@@ -30,26 +30,32 @@ func TestServeCleanPlanItems(t *testing.T) {
 	s.waitCount("cleanPlanDone", 1)
 	evs := s.finish()
 
-	var order []string
+	var order []string // stage names; "done" for cleanPlanDone
 	var plan *Event
 	for i := range evs {
 		e := &evs[i]
 		if e.Event != "cleanPlan" && e.Event != "cleanPlanDone" {
 			continue
 		}
-		order = append(order, e.Event)
 		if e.PlanID != "p1" || e.Tab != "projects" {
 			t.Errorf("%s: planId=%q tab=%q, want p1/projects", e.Event, e.PlanID, e.Tab)
 		}
-		if e.Event == "cleanPlan" {
+		if e.Event == "cleanPlanDone" {
+			order = append(order, "done")
+			continue
+		}
+		order = append(order, e.Stage)
+		if e.Stage == "items" {
 			plan = e
 		}
 	}
-	if len(order) != 2 || order[0] != "cleanPlan" || order[1] != "cleanPlanDone" {
-		t.Fatalf("event order = %v, want [cleanPlan cleanPlanDone]", order)
+	// items first, the concurrent git and procs stages in either order, done last
+	if len(order) != 4 || order[0] != "items" || order[3] != "done" ||
+		!((order[1] == "git" && order[2] == "procs") || (order[1] == "procs" && order[2] == "git")) {
+		t.Fatalf("event order = %v, want items, git+procs, done", order)
 	}
-	if plan.Stage != "items" {
-		t.Errorf("stage = %q, want items", plan.Stage)
+	if plan == nil {
+		t.Fatal("no items stage")
 	}
 	if len(plan.PlanItems) != 1 {
 		t.Fatalf("planItems = %+v, want exactly the live projects item", plan.PlanItems)

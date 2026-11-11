@@ -63,7 +63,7 @@ type Event struct {
 	Host        *hostInfo     `json:"host,omitempty"`
 	Leftovers   []leftoverDTO `json:"leftovers,omitempty"`
 	PlanID      string        `json:"planId,omitempty"`      // cleanPlan/cleanPlanDone: echoes Request.PlanID
-	Stage       string        `json:"stage,omitempty"`       // cleanPlan: "items"
+	Stage       string        `json:"stage,omitempty"`       // cleanPlan: "items" | "git" | "procs"
 	PlanItems   []planItem    `json:"planItems,omitempty"`   // cleanPlan items stage
 	Missing     int           `json:"missing,omitempty"`     // cleanPlan items stage: ids not previewed
 	Git         []gitState    `json:"git,omitempty"`         // cleanPlan git stage

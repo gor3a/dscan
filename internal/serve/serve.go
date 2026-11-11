@@ -2,11 +2,14 @@ package serve
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/gor3a/disk-scan/internal/apps"
 	"github.com/gor3a/disk-scan/internal/clean"
@@ -22,7 +25,30 @@ import (
 // scan and clean run asynchronously. Run returns once in is exhausted and all
 // in-flight work has drained.
 func Run(in io.Reader, out io.Writer, goos, home string) error {
+	return run(in, out, goos, home, serveOpts{})
+}
+
+// serveOpts are test seams for the cleanPlan git and process stages; zero
+// values select the real implementations.
+type serveOpts struct {
+	budget  time.Duration
+	gitFn   func(ctx context.Context, roots []string) []gitState
+	procsFn func(ctx context.Context, items []planItem) (procs []procInfo, unavailable bool)
+}
+
+func run(in io.Reader, out io.Writer, goos, home string, opts serveOpts) error {
+	if opts.budget <= 0 {
+		opts.budget = 6 * time.Second
+	}
+	if opts.gitFn == nil {
+		g := defaultGitOpts(goos)
+		opts.gitFn = func(ctx context.Context, roots []string) []gitState { return gitStates(ctx, roots, g) }
+	}
+	if opts.procsFn == nil {
+		opts.procsFn = lockersOf
+	}
 	s := &server{
+		opts:    opts,
 		home:    home,
 		goos:    goos,
 		enc:     json.NewEncoder(out),
@@ -74,6 +100,8 @@ func Run(in io.Reader, out io.Writer, goos, home string) error {
 }
 
 type server struct {
+	opts       serveOpts
+	planCancel context.CancelFunc // cancels the in-flight cleanPlan; guarded by mu
 	home, goos string
 	enc        *json.Encoder
 	mu         sync.Mutex // guards enc + byID + tabIDs + cancels + rootOf
@@ -285,12 +313,24 @@ func (s *server) inScope(tab, id string) bool {
 // startCleanPlan previews a projects clean: it resolves the requested ids (the
 // same way clean does, but scoped to the projects tab), drops artifacts that no
 // longer exist on disk (byID is not pruned after a clean), and streams them
-// back. Read-only: nothing is removed. cleanPlanDone is always emitted last.
+// back. It then reports, concurrently, which project roots have uncommitted git
+// changes and which processes are using the files, all under one shared budget.
+// Read-only: nothing is removed or signalled. A newer plan cancels the previous
+// one. cleanPlanDone is always emitted last.
 func (s *server) startCleanPlan(req Request) {
 	const tab = "projects"
+	ctx, cancel := context.WithTimeout(context.Background(), s.opts.budget)
+	s.mu.Lock()
+	if s.planCancel != nil {
+		s.planCancel() // supersede: stacking system-wide lsof runs helps nobody
+	}
+	s.planCancel = cancel
+	s.mu.Unlock()
+
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
+		defer cancel()
 		defer s.emit(Event{Event: "cleanPlanDone", Tab: tab, PlanID: req.PlanID})
 
 		s.mu.Lock()
@@ -315,6 +355,31 @@ func (s *server) startCleanPlan(req Request) {
 			kept = append(kept, p)
 		}
 		s.emit(Event{Event: "cleanPlan", Tab: tab, PlanID: req.PlanID, Stage: "items", PlanItems: kept, Missing: missing})
+		if len(kept) == 0 {
+			return
+		}
+
+		roots := make([]string, 0, len(kept))
+		for _, p := range kept {
+			roots = append(roots, p.Project)
+		}
+		var stages sync.WaitGroup // not s.wg: this goroutine already holds a slot
+		stages.Add(2)
+		go func() {
+			defer stages.Done()
+			git := s.opts.gitFn(ctx, roots)
+			s.emit(Event{Event: "cleanPlan", Tab: tab, PlanID: req.PlanID, Stage: "git", Git: git})
+		}()
+		go func() {
+			defer stages.Done()
+			procs, unavailable := s.opts.procsFn(ctx, kept)
+			s.emit(Event{
+				Event: "cleanPlan", Tab: tab, PlanID: req.PlanID, Stage: "procs",
+				Procs: procs, Unavailable: unavailable,
+				TimedOut: errors.Is(ctx.Err(), context.DeadlineExceeded),
+			})
+		}()
+		stages.Wait()
 	}()
 }
 

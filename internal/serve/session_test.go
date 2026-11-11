@@ -1,6 +1,7 @@
 package serve
 
 import (
+	"context"
 	"io"
 	"os"
 	"path/filepath"
@@ -39,11 +40,26 @@ type session struct {
 	done chan error
 }
 
+// fakeOpts injects no-op git/process stages so tests never run real git or
+// lsof unless they ask to.
+func fakeOpts() serveOpts {
+	return serveOpts{
+		budget:  5 * time.Second,
+		gitFn:   func(context.Context, []string) []gitState { return nil },
+		procsFn: func(context.Context, []planItem) ([]procInfo, bool) { return nil, false },
+	}
+}
+
 func newSession(t *testing.T, goos, home string) *session {
+	t.Helper()
+	return newSessionOpts(t, goos, home, fakeOpts())
+}
+
+func newSessionOpts(t *testing.T, goos, home string, opts serveOpts) *session {
 	t.Helper()
 	pr, pw := io.Pipe()
 	s := &session{t: t, pw: pw, out: &syncBuf{}, done: make(chan error, 1)}
-	go func() { s.done <- Run(pr, s.out, goos, home) }()
+	go func() { s.done <- run(pr, s.out, goos, home, opts) }()
 	return s
 }
 
