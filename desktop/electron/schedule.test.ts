@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest'
 import { plistContent, systemdUnits, applySchedule } from './schedule'
-import { mkdtempSync, existsSync } from 'node:fs'
+import { mkdtempSync, existsSync, readdirSync, statSync, readFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -39,25 +39,62 @@ describe('schedule', () => {
     const u = systemdUnits('/x/dscan', false, 'daily', '/Users/$HOME/${X}/settings.json')
     expect(u.service).toContain('--settings "/Users/$$HOME/$${X}/settings.json"')
   })
-  it('applySchedule skips uninstall/install when the files are unchanged', () => {
-    for (const platform of ['darwin', 'linux'] as const) {
+  it('applySchedule re-registers an unchanged job without unloading or rewriting it', () => {
+    const cases = [
+      { platform: 'darwin', again: ['launchctl load -w'], banned: ['unload', 'daemon-reload'] },
+      {
+        platform: 'linux',
+        again: ['systemctl --user enable --now dscan.timer'],
+        banned: ['disable', 'stop', 'restart', 'daemon-reload'],
+      },
+    ] as const
+    for (const c of cases) {
       const dir = mkdtempSync(join(tmpdir(), 'sched-'))
       process.env.DSCAN_SCHEDULE_DIR = dir
       const calls: string[] = []
       const runner = (cmd: string, args: string[]) => void calls.push([cmd, ...args].join(' '))
-      expect(applySchedule('daily', false, '/x/dscan', '/u/s.json', platform, runner).ok).toBe(true)
-      expect(calls.length).toBeGreaterThan(0)
+      const apply = (cad: 'daily' | 'weekly' | 'off', clean = false) =>
+        applySchedule(cad, clean, '/x/dscan', '/u/s.json', c.platform, runner)
+      expect(apply('daily').ok).toBe(true)
+      const files = readdirSync(dir)
+      const before = files.map((f) => statSync(join(dir, f)).mtimeMs)
       calls.length = 0
-      expect(applySchedule('daily', false, '/x/dscan', '/u/s.json', platform, runner).ok).toBe(true)
-      expect(calls).toEqual([])
+      expect(apply('daily').ok).toBe(true)
+      expect(calls.length).toBe(c.again.length)
+      c.again.forEach((x, i) => expect(calls[i]).toContain(x))
+      for (const b of c.banned) expect(calls.join('\n')).not.toContain(b)
+      expect(files.map((f) => statSync(join(dir, f)).mtimeMs)).toEqual(before)
       // changed content reinstalls
-      expect(applySchedule('daily', true, '/x/dscan', '/u/s.json', platform, runner).ok).toBe(true)
-      expect(calls.length).toBeGreaterThan(0)
+      calls.length = 0
+      expect(apply('daily', true).ok).toBe(true)
+      expect(calls.length).toBeGreaterThan(c.again.length - 1)
+      if (c.platform === 'darwin') expect(calls[0]).toContain('unload')
+      else expect(calls[0]).toContain('daemon-reload')
       // off still removes
       calls.length = 0
-      expect(applySchedule('off', false, '/x/dscan', '/u/s.json', platform, runner).ok).toBe(true)
+      expect(apply('off').ok).toBe(true)
       expect(calls.length).toBeGreaterThan(0)
     }
+  })
+  it('linux: a timer-only change (cadence) reinstalls', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sched-'))
+    process.env.DSCAN_SCHEDULE_DIR = dir
+    const calls: string[] = []
+    const runner = (cmd: string, args: string[]) => void calls.push([cmd, ...args].join(' '))
+    applySchedule('daily', false, '/x/dscan', '/u/s.json', 'linux', runner)
+    calls.length = 0
+    expect(applySchedule('weekly', false, '/x/dscan', '/u/s.json', 'linux', runner).ok).toBe(true)
+    expect(calls[0]).toContain('daemon-reload')
+    expect(readFileSync(join(dir, 'dscan.timer'), 'utf8')).toContain('Mon')
+  })
+  it('an unreadable on-disk file takes the reinstall path, not ok:false from the compare', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'sched-'))
+    process.env.DSCAN_SCHEDULE_DIR = dir
+    mkdirSync(join(dir, 'com.gor3a.dscan.plist')) // a directory where the plist should be
+    const calls: string[] = []
+    const runner = (cmd: string, args: string[]) => void calls.push([cmd, ...args].join(' '))
+    applySchedule('daily', false, '/x/dscan', '/u/s.json', 'darwin', runner)
+    expect(calls[0]).toContain('unload') // reached the reinstall path
   })
   it('applySchedule writes then removes the unit under DSCAN_SCHEDULE_DIR', () => {
     const dir = mkdtempSync(join(tmpdir(), 'sched-'))

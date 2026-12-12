@@ -101,17 +101,26 @@ export function applySchedule(
         /* best-effort */
       }
     })
-  // True when path already holds exactly content: nothing to reinstall, and
-  // unloading would SIGTERM a run in progress.
-  const unchanged = (path: string, content: string) =>
-    existsSync(path) && readFileSync(path, 'utf8') === content
+  // True when path already holds exactly content. Unchanged files are neither
+  // rewritten nor unloaded (unloading would SIGTERM a run in progress); the job
+  // is only re-registered. An unreadable file counts as changed (reinstall).
+  const unchanged = (path: string, content: string) => {
+    try {
+      return readFileSync(path, 'utf8') === content
+    } catch {
+      return false
+    }
+  }
   try {
     if (platform === 'darwin') {
       const dir = override ?? join(homedir(), 'Library', 'LaunchAgents')
       mkdirSync(dir, { recursive: true })
       const file = join(dir, `${LABEL}.plist`)
       const plist = cadence === 'off' ? '' : plistContent(binPath, autoClean, cadence, settingsPath)
-      if (cadence !== 'off' && unchanged(file, plist)) return { ok: true }
+      if (cadence !== 'off' && unchanged(file, plist)) {
+        run('launchctl', ['load', '-w', file]) // no-op if already loaded
+        return { ok: true }
+      }
       run('launchctl', ['unload', file])
       if (cadence === 'off') {
         if (existsSync(file)) rmSync(file)
@@ -134,7 +143,10 @@ export function applySchedule(
         return { ok: true }
       }
       const u = systemdUnits(binPath, autoClean, cadence, settingsPath)
-      if (unchanged(svc, u.service) && unchanged(tmr, u.timer)) return { ok: true }
+      if (unchanged(svc, u.service) && unchanged(tmr, u.timer)) {
+        run('systemctl', ['--user', 'enable', '--now', 'dscan.timer']) // idempotent
+        return { ok: true }
+      }
       writeFileSync(svc, u.service)
       writeFileSync(tmr, u.timer)
       run('systemctl', ['--user', 'daemon-reload'])
