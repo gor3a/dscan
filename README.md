@@ -24,7 +24,8 @@ Download the latest `.dmg` (macOS), `.AppImage` or `.deb` (Linux) from the
 
 - **macOS**: signed with a Developer ID certificate and notarized by Apple —
   open the `.dmg`, drag dscan to Applications, and launch it normally (no
-  right-click / `xattr` workaround needed). Updates install automatically.
+  right-click / `xattr` workaround needed). When a new version is out, dscan
+  shows a banner that links to the download.
 - **Linux** (unsigned): `chmod +x dscan-*.AppImage` and run it, or install the
   `.deb`.
 
@@ -47,9 +48,12 @@ Highlights:
 - **Apps** (Apple Silicon) — audit installed apps by architecture, flag
   Intel-only apps that run under Rosetta, and uninstall an app together with its
   leftover support files in one step.
+- **Schedule** — put the machine to sleep, shut it down, restart it or wake it
+  on a timer: in 2 hours, at 23:00, or on a recurring day, with a grace period
+  you can abort.
 - **Exclude folders** — mark folders dscan should never scan or clean.
-- **Scheduled scans** — an optional background scan (daily/weekly) that notifies
-  you, with an opt-in auto-clean of SAFE caches.
+- **Scheduled scans** — in Settings: an optional background scan (daily or
+  weekly) that notifies you, with an opt-in auto-clean of SAFE caches.
 - **Dark mode** — System / Light / Dark, following your OS by default.
 - **Self-update** — Linux installs updates in the background; macOS notifies and
   links to the download.
