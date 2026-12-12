@@ -102,8 +102,8 @@ export type DscanEvent =
 export type Request =
   | { cmd: 'scan'; kind?: 'caches' | 'projects' | 'toolchains'; root?: string; system?: boolean; excludes?: string[] }
   | { cmd: 'map'; root?: string; excludes?: string[] }
-  | { cmd: 'clean'; tab?: EventTab; ids: string[]; dryRun?: boolean }
-  | { cmd: 'cleanPlan'; tab?: EventTab; ids: string[]; planId: string }
+  | { cmd: 'clean'; tab: EventTab; ids: string[]; dryRun?: boolean }
+  | { cmd: 'cleanPlan'; tab: EventTab; ids: string[]; planId: string }
   | { cmd: 'trash'; tab?: EventTab; path: string }
   | { cmd: 'cancel'; tab?: EventTab }
   | { cmd: 'apps' }

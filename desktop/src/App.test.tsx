@@ -260,7 +260,7 @@ describe('App projects clean path', () => {
 
 describe('App schedule apply', () => {
   const setup = (saved: Record<string, unknown>) => {
-    const setSchedule = vi.fn(() => Promise.resolve({ ok: true }))
+    const setSchedule = vi.fn((_o: { cadence: string; autoClean: boolean }) => Promise.resolve({ ok: true }))
     let resolve!: (v: unknown) => void
     const pending = new Promise((r) => (resolve = r))
     Object.assign(window.dscan, { setSchedule, getSettings: () => pending })
@@ -274,7 +274,7 @@ describe('App schedule apply', () => {
     expect(setSchedule).not.toHaveBeenCalled()
     await load()
     expect(setSchedule).toHaveBeenCalledWith({ cadence: 'daily', autoClean: true })
-    expect(setSchedule.mock.calls.some((c) => (c[0] as { cadence: string }).cadence === 'off')).toBe(false)
+    expect(setSchedule.mock.calls.some((c) => c[0].cadence === 'off')).toBe(false)
   })
 
   it('applies off after load when saved off', async () => {

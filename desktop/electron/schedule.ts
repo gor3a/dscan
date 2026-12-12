@@ -80,7 +80,7 @@ export function scheduleBlocked(isPackaged: boolean): ScheduleResult | null {
 
 function commandExists(cmd: string): boolean {
   try {
-    execFileSync('/bin/sh', ['-c', `command -v ${cmd}`], { stdio: 'ignore' })
+    execFileSync('/bin/sh', ['-c', `command -v ${cmd}`], { stdio: 'ignore', timeout: 5000 })
     return true
   } catch {
     return false
@@ -104,7 +104,7 @@ export function applySchedule(
     ((cmd: string, args: string[]) => {
       if (override) return
       try {
-        execFileSync(cmd, args, { stdio: 'ignore' })
+        execFileSync(cmd, args, { stdio: 'ignore', timeout: 5000 })
       } catch {
         /* best-effort */
       }

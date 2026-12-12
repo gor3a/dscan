@@ -142,7 +142,7 @@ Releases are scripted (`scripts/`), tag-driven (`v*`), and built by CI. Publishi
 2. `scripts/release.sh <version|major|minor|patch>` — runs preflight checks + tests, bumps the version in both files, promotes the CHANGELOG, then commits, tags, and pushes. Use `--dry-run` to preview. CI then builds the Linux installers and drafts a GitHub Release.
 3. On a Mac with the Developer ID certificate, at the tagged commit: `scripts/release-mac.sh <vX.Y.Z>` — builds, signs and notarizes the macOS installers and uploads them to the draft. (CI can do this instead once the `MAC_CERT_*` secrets exist and the repository variable `MAC_SIGN_IN_CI` is `true`. Use one or the other for a given tag, never both.)
 4. `scripts/publish.sh <vX.Y.Z>` — verifies that every installer is on the draft and publishes it (this is what enables self-update for users).
-5. `scripts/cask.sh <vX.Y.Z> > ../homebrew-tap/Casks/dscan.rb`, then commit and push the [tap](https://github.com/gor3a/homebrew-tap).
+5. `scripts/cask.sh <vX.Y.Z> > /tmp/dscan.rb && mv /tmp/dscan.rb ../homebrew-tap/Casks/dscan.rb`, then commit and push the [tap](https://github.com/gor3a/homebrew-tap).
 
 A pushed tag is never moved: if a tag's build fails, fix it and release the next patch version. The repository used to be called `gor3a/disk-scan`; installed copies still read updates through that name's redirect, so never create a new repository with the old name.
 
