@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach } from 'vitest'
-import { plistContent, systemdUnits, applySchedule } from './schedule'
+import { plistContent, systemdUnits, applySchedule, scheduleBlocked } from './schedule'
 import { mkdtempSync, existsSync, readdirSync, statSync, readFileSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -103,5 +103,17 @@ describe('schedule', () => {
     expect(existsSync(join(dir, 'com.gor3a.dscan.plist'))).toBe(true)
     expect(applySchedule('off', false, '/x/dscan', '/u/settings.json', 'darwin').ok).toBe(true)
     expect(existsSync(join(dir, 'com.gor3a.dscan.plist'))).toBe(false)
+  })
+})
+
+describe('scheduleBlocked', () => {
+  it('blocks unpackaged runs unless DSCAN_SCHEDULE_DIR is set', () => {
+    expect(scheduleBlocked(false)).toEqual({
+      ok: false,
+      error: 'Scheduled scans are only installed from the packaged app.',
+    })
+    expect(scheduleBlocked(true)).toBeNull()
+    process.env.DSCAN_SCHEDULE_DIR = '/tmp/x'
+    expect(scheduleBlocked(false)).toBeNull()
   })
 })

@@ -70,6 +70,14 @@ export interface ScheduleResult {
   error?: string
 }
 
+// scheduleBlocked: an unpackaged run (npm run dev) shares the production
+// userData and LaunchAgent label but resolves a dev sidecar, so it must not
+// install the job. DSCAN_SCHEDULE_DIR (tests / local override) lifts the block.
+export function scheduleBlocked(isPackaged: boolean): ScheduleResult | null {
+  if (isPackaged || process.env.DSCAN_SCHEDULE_DIR) return null
+  return { ok: false, error: 'Scheduled scans are only installed from the packaged app.' }
+}
+
 function commandExists(cmd: string): boolean {
   try {
     execFileSync('/bin/sh', ['-c', `command -v ${cmd}`], { stdio: 'ignore' })

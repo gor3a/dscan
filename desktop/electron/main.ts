@@ -13,7 +13,7 @@ import { existsSync, writeFileSync } from 'node:fs'
 import { Sidecar } from './sidecar'
 import { createSplash } from './splash'
 import { Store } from './store'
-import { applySchedule, type Cadence } from './schedule'
+import { applySchedule, scheduleBlocked, type Cadence } from './schedule'
 import { initUpdater } from './updater'
 import { CommandBridge } from './ps-bridge'
 import { Poller } from './ps-poller'
@@ -291,8 +291,11 @@ ipcMain.handle('dscan:getSettings', () => store.getSettings())
 ipcMain.handle('dscan:setSettings', (_e, partial) => store.setSettings(partial))
 ipcMain.handle('dscan:getHistory', () => store.getHistory())
 ipcMain.handle('dscan:addHistory', (_e, entry) => store.addHistory(entry))
-ipcMain.handle('dscan:setSchedule', (_e, opts: { cadence: Cadence; autoClean: boolean }) =>
-  applySchedule(opts.cadence, opts.autoClean, resolveSidecar(), settingsPath()),
+ipcMain.handle(
+  'dscan:setSchedule',
+  (_e, opts: { cadence: Cadence; autoClean: boolean }) =>
+    scheduleBlocked(app.isPackaged) ??
+    applySchedule(opts.cadence, opts.autoClean, resolveSidecar(), settingsPath()),
 )
 
 ipcMain.handle('dscan:pickFolder', async () => {
