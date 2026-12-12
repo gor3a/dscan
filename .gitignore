@@ -22,3 +22,7 @@
 /docs/plan.md
 /docs/superpowers/
 /desktop/.demo-home
+# Agent progress files and local tool state (local-only)
+/.claude/progress/
+/.codegraph/
+/.nodeterm/
