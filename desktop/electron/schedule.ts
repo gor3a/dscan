@@ -1,6 +1,6 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { writeFileSync, rmSync, existsSync, mkdirSync } from 'node:fs'
+import { writeFileSync, readFileSync, rmSync, existsSync, mkdirSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 
 export type Cadence = 'off' | 'daily' | 'weekly'
@@ -9,9 +9,9 @@ const LABEL = 'com.gor3a.dscan'
 const xmlEscape = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 
 // One ExecStart argument: quoted so spaces stay inside it; backslash and quote
-// are escaped, and % is doubled because systemd expands specifiers.
+// are escaped, % is doubled (specifiers) and $ is doubled ($VAR expansion).
 const systemdQuote = (v: string) =>
-  `"${v.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')}"`
+  `"${v.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%').replace(/\$/g, '$$$$')}"`
 
 export function plistContent(
   binPath: string,
@@ -88,27 +88,36 @@ export function applySchedule(
   binPath: string,
   settingsPath: string,
   platform: NodeJS.Platform = process.platform,
+  runner?: (cmd: string, args: string[]) => void, // tests inject a spy
 ): ScheduleResult {
   const override = process.env.DSCAN_SCHEDULE_DIR
-  const run = (cmd: string, args: string[]) => {
-    if (override) return
-    try {
-      execFileSync(cmd, args, { stdio: 'ignore' })
-    } catch {
-      /* best-effort */
-    }
-  }
+  const run =
+    runner ??
+    ((cmd: string, args: string[]) => {
+      if (override) return
+      try {
+        execFileSync(cmd, args, { stdio: 'ignore' })
+      } catch {
+        /* best-effort */
+      }
+    })
+  // True when path already holds exactly content: nothing to reinstall, and
+  // unloading would SIGTERM a run in progress.
+  const unchanged = (path: string, content: string) =>
+    existsSync(path) && readFileSync(path, 'utf8') === content
   try {
     if (platform === 'darwin') {
       const dir = override ?? join(homedir(), 'Library', 'LaunchAgents')
       mkdirSync(dir, { recursive: true })
       const file = join(dir, `${LABEL}.plist`)
+      const plist = cadence === 'off' ? '' : plistContent(binPath, autoClean, cadence, settingsPath)
+      if (cadence !== 'off' && unchanged(file, plist)) return { ok: true }
       run('launchctl', ['unload', file])
       if (cadence === 'off') {
         if (existsSync(file)) rmSync(file)
         return { ok: true }
       }
-      writeFileSync(file, plistContent(binPath, autoClean, cadence, settingsPath))
+      writeFileSync(file, plist)
       run('launchctl', ['load', '-w', file])
       return { ok: true }
     }
@@ -125,6 +134,7 @@ export function applySchedule(
         return { ok: true }
       }
       const u = systemdUnits(binPath, autoClean, cadence, settingsPath)
+      if (unchanged(svc, u.service) && unchanged(tmr, u.timer)) return { ok: true }
       writeFileSync(svc, u.service)
       writeFileSync(tmr, u.timer)
       run('systemctl', ['--user', 'daemon-reload'])

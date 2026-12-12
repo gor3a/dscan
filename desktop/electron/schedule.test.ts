@@ -35,6 +35,30 @@ describe('schedule', () => {
     expect(u.service).toContain('ExecStart=/x/dscan notify --clean --settings "/u/settings.json"')
     expect(u.timer).toContain('OnCalendar=Mon *-*-* 11:00:00')
   })
+  it('systemd escapes $ so it is not expanded', () => {
+    const u = systemdUnits('/x/dscan', false, 'daily', '/Users/$HOME/${X}/settings.json')
+    expect(u.service).toContain('--settings "/Users/$$HOME/$${X}/settings.json"')
+  })
+  it('applySchedule skips uninstall/install when the files are unchanged', () => {
+    for (const platform of ['darwin', 'linux'] as const) {
+      const dir = mkdtempSync(join(tmpdir(), 'sched-'))
+      process.env.DSCAN_SCHEDULE_DIR = dir
+      const calls: string[] = []
+      const runner = (cmd: string, args: string[]) => void calls.push([cmd, ...args].join(' '))
+      expect(applySchedule('daily', false, '/x/dscan', '/u/s.json', platform, runner).ok).toBe(true)
+      expect(calls.length).toBeGreaterThan(0)
+      calls.length = 0
+      expect(applySchedule('daily', false, '/x/dscan', '/u/s.json', platform, runner).ok).toBe(true)
+      expect(calls).toEqual([])
+      // changed content reinstalls
+      expect(applySchedule('daily', true, '/x/dscan', '/u/s.json', platform, runner).ok).toBe(true)
+      expect(calls.length).toBeGreaterThan(0)
+      // off still removes
+      calls.length = 0
+      expect(applySchedule('off', false, '/x/dscan', '/u/s.json', platform, runner).ok).toBe(true)
+      expect(calls.length).toBeGreaterThan(0)
+    }
+  })
   it('applySchedule writes then removes the unit under DSCAN_SCHEDULE_DIR', () => {
     const dir = mkdtempSync(join(tmpdir(), 'sched-'))
     process.env.DSCAN_SCHEDULE_DIR = dir

@@ -47,14 +47,15 @@ func hasFlag(args []string, name string) bool {
 }
 
 // flagValue returns the value of `--name value` or `--name=value` and whether
-// the flag is present at all (a trailing `--name` has found=true, value "").
+// the flag is present at all (a trailing `--name`, or one followed by another
+// `--flag`, has found=true, value "").
 func flagValue(args []string, name string) (string, bool) {
 	for i, a := range args {
 		if a == name {
-			if i+1 < len(args) {
+			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
 				return args[i+1], true
 			}
-			return "", true
+			return "", true // value missing: the caller must fail safe
 		}
 		if v, ok := strings.CutPrefix(a, name+"="); ok {
 			return v, true

@@ -220,7 +220,8 @@ func TestFlagValue(t *testing.T) {
 		{[]string{"dscan", "notify", "--clean", "--settings", "/a b/s.json"}, "/a b/s.json", true},
 		{[]string{"dscan", "notify", "--settings=/x.json"}, "/x.json", true},
 		{[]string{"dscan", "notify"}, "", false},
-		{[]string{"dscan", "notify", "--settings"}, "", true}, // flag without a value
+		{[]string{"dscan", "notify", "--settings"}, "", true},            // flag without a value
+		{[]string{"dscan", "notify", "--settings", "--clean"}, "", true}, // next flag is not a value
 	}
 	for _, c := range cases {
 		got, found := flagValue(c.args, "--settings")
