@@ -112,17 +112,25 @@ func TestEndToEndScanAndClean(t *testing.T) {
 }
 
 func TestNotifyMessage(t *testing.T) {
-	if got := notifyMessage(0, false, 0); got != "" {
+	if got := notifyMessage(0, false, 0, false); got != "" {
 		t.Errorf("below threshold should be empty, got %q", got)
 	}
-	if got := notifyMessage(600<<20, false, 0); !strings.Contains(got, "can be freed") {
+	if got := notifyMessage(600<<20, false, 0, false); !strings.Contains(got, "can be freed") {
 		t.Errorf("over threshold should mention reclaimable, got %q", got)
 	}
-	if got := notifyMessage(600<<20, true, 700<<20); !strings.Contains(got, "Freed") {
+	if got := notifyMessage(600<<20, true, 700<<20, false); !strings.Contains(got, "Freed") {
 		t.Errorf("cleaned should report freed, got %q", got)
 	}
-	if got := notifyMessage(600<<20, true, 0); got != "" {
+	if got := notifyMessage(600<<20, true, 0, false); got != "" {
 		t.Errorf("cleaned-but-freed-nothing should be empty, got %q", got)
+	}
+	const skip = "Auto-clean skipped: settings could not be read."
+	if got := notifyMessage(0, false, 0, true); got != skip {
+		t.Errorf("skipped below threshold should still notify, got %q", got)
+	}
+	got := notifyMessage(600<<20, false, 0, true)
+	if !strings.Contains(got, "can be freed") || !strings.HasSuffix(got, skip) {
+		t.Errorf("skipped over threshold should add reclaimable text, got %q", got)
 	}
 }
 

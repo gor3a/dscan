@@ -107,7 +107,9 @@ func notifyPlan(settingsPath string, settingsGiven, autoClean bool) (excludes []
 // desktop notification. Used by the scheduled background job (`dscan notify`).
 func runNotify(autoClean bool, settingsPath string, settingsGiven bool) {
 	home, _ := os.UserHomeDir()
+	requested := autoClean
 	excludes, autoClean := notifyPlan(settingsPath, settingsGiven, autoClean)
+	skipped := requested && !autoClean
 	items := engine.ScanAll(runtime.GOOS, home, false, nil, nil, excludes)
 	var reclaimable int64
 	for _, it := range items {
@@ -119,10 +121,20 @@ func runNotify(autoClean bool, settingsPath string, settingsGiven bool) {
 	if autoClean {
 		freed = clean.Run(engine.AutoSafeSelection(items), clean.Options{}).FreedBytes
 	}
-	notify.Notify("dscan", notifyMessage(reclaimable, autoClean, freed))
+	notify.Notify("dscan", notifyMessage(reclaimable, autoClean, freed, skipped))
 }
 
-func notifyMessage(reclaimable int64, cleaned bool, freed int64) string {
+// notifyMessage builds the notification text; "" means stay silent. skipped
+// means auto-clean was requested but the fail-safe disabled it, which is always
+// worth telling the user.
+func notifyMessage(reclaimable int64, cleaned bool, freed int64, skipped bool) string {
+	if skipped {
+		msg := "Auto-clean skipped: settings could not be read."
+		if reclaimable >= notifyThreshold {
+			msg = humized(reclaimable) + " can be freed. " + msg
+		}
+		return msg
+	}
 	if cleaned {
 		if freed <= 0 {
 			return ""
