@@ -51,6 +51,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Documentation: on macOS dscan shows a banner with a download link when an
   update is available; it does not install updates by itself. The README and
   the 0.9.0 notes said it did.
+- Excluding a folder that sits inside a cleanable item (for example a subfolder
+  of a cache) now protects it: the whole item is no longer offered. Before, the
+  item stayed listed and cleaning it removed the excluded folder too.
 - Scheduled scans now skip your excluded folders. Before, the background scan
   ignored them, and the opt-in auto-clean could delete caches inside an
   excluded folder.
