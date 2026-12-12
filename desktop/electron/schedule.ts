@@ -6,7 +6,19 @@ import { execFileSync } from 'node:child_process'
 export type Cadence = 'off' | 'daily' | 'weekly'
 const LABEL = 'com.gor3a.dscan'
 
-export function plistContent(binPath: string, autoClean: boolean, cadence: Cadence): string {
+const xmlEscape = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+
+// One ExecStart argument: quoted so spaces stay inside it; backslash and quote
+// are escaped, and % is doubled because systemd expands specifiers.
+const systemdQuote = (v: string) =>
+  `"${v.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%')}"`
+
+export function plistContent(
+  binPath: string,
+  autoClean: boolean,
+  cadence: Cadence,
+  settingsPath: string,
+): string {
   const cleanArg = autoClean ? '\n    <string>--clean</string>' : ''
   const cal =
     cadence === 'weekly'
@@ -19,6 +31,8 @@ export function plistContent(binPath: string, autoClean: boolean, cadence: Caden
   <key>ProgramArguments</key><array>
     <string>${binPath}</string>
     <string>notify</string>${cleanArg}
+    <string>--settings</string>
+    <string>${xmlEscape(settingsPath)}</string>
   </array>
   <key>StartCalendarInterval</key><dict>${cal}</dict>
 </dict></plist>
@@ -29,6 +43,7 @@ export function systemdUnits(
   binPath: string,
   autoClean: boolean,
   cadence: Cadence,
+  settingsPath: string,
 ): { service: string; timer: string } {
   const cleanArg = autoClean ? ' --clean' : ''
   const onCal = cadence === 'weekly' ? 'Mon *-*-* 11:00:00' : '*-*-* 11:00:00'
@@ -37,7 +52,7 @@ export function systemdUnits(
 Description=dscan scheduled scan
 [Service]
 Type=oneshot
-ExecStart=${binPath} notify${cleanArg}
+ExecStart=${binPath} notify${cleanArg} --settings ${systemdQuote(settingsPath)}
 `,
     timer: `[Unit]
 Description=dscan scheduled scan timer
@@ -71,6 +86,7 @@ export function applySchedule(
   cadence: Cadence,
   autoClean: boolean,
   binPath: string,
+  settingsPath: string,
   platform: NodeJS.Platform = process.platform,
 ): ScheduleResult {
   const override = process.env.DSCAN_SCHEDULE_DIR
@@ -92,7 +108,7 @@ export function applySchedule(
         if (existsSync(file)) rmSync(file)
         return { ok: true }
       }
-      writeFileSync(file, plistContent(binPath, autoClean, cadence))
+      writeFileSync(file, plistContent(binPath, autoClean, cadence, settingsPath))
       run('launchctl', ['load', '-w', file])
       return { ok: true }
     }
@@ -108,7 +124,7 @@ export function applySchedule(
         if (existsSync(tmr)) rmSync(tmr)
         return { ok: true }
       }
-      const u = systemdUnits(binPath, autoClean, cadence)
+      const u = systemdUnits(binPath, autoClean, cadence, settingsPath)
       writeFileSync(svc, u.service)
       writeFileSync(tmr, u.timer)
       run('systemctl', ['--user', 'daemon-reload'])

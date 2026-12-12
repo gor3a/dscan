@@ -133,7 +133,7 @@ func TestRunNotifyClean(t *testing.T) {
 	t.Setenv("DSCAN_NO_NOTIFY", "1")
 	t.Setenv("DSCAN_TRASH_DIR", t.TempDir())
 
-	runNotify(true)
+	runNotify(true, "", false)
 
 	if _, err := os.Stat(filepath.Join(home, ".npm")); !os.IsNotExist(err) {
 		t.Error("notify --clean should remove the SAFE cache")
@@ -150,5 +150,108 @@ func TestAutoSafeSelection(t *testing.T) {
 	got := engine.AutoSafeSelection(items)
 	if len(got) != 1 || got[0].Label != "cache" {
 		t.Fatalf("autoSafeSelection should pick only the SAFE remove-path item, got %+v", got)
+	}
+}
+
+func writeSettings(t *testing.T, body string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestLoadExcludes(t *testing.T) {
+	missing := filepath.Join(t.TempDir(), "nope.json")
+	cases := []struct {
+		name    string
+		path    string
+		want    []string
+		wantErr bool
+	}{
+		{"missing file", missing, nil, false},
+		{"two excludes", writeSettings(t, `{"schedule":"daily","excludes":["/a/b","/c"]}`), []string{"/a/b", "/c"}, false},
+		{"no key", writeSettings(t, `{"schedule":"daily"}`), nil, false},
+		{"malformed json", writeSettings(t, `{"excludes":`), nil, true},
+		{"excludes not an array", writeSettings(t, `{"excludes":"/a"}`), nil, true},
+		{"excludes element not a string", writeSettings(t, `{"excludes":["/a",3]}`), nil, true},
+		{"directory instead of file", t.TempDir(), nil, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got, err := loadExcludes(c.path)
+			if (err != nil) != c.wantErr {
+				t.Fatalf("err = %v, wantErr %v", err, c.wantErr)
+			}
+			if strings.Join(got, "|") != strings.Join(c.want, "|") {
+				t.Errorf("excludes = %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
+func TestNotifyPlan(t *testing.T) {
+	good := writeSettings(t, `{"excludes":["/a"]}`)
+	bad := writeSettings(t, `{"excludes":`)
+	if ex, ac := notifyPlan("", false, true); ex != nil || !ac {
+		t.Errorf("no --settings: got %v, %v; want nil, true", ex, ac)
+	}
+	if ex, ac := notifyPlan(good, true, true); len(ex) != 1 || !ac {
+		t.Errorf("good settings: got %v, %v; want [/a], true", ex, ac)
+	}
+	if ex, ac := notifyPlan(bad, true, true); ex != nil || ac {
+		t.Errorf("unreadable settings must disable auto-clean: got %v, %v", ex, ac)
+	}
+	if _, ac := notifyPlan(bad, true, false); ac {
+		t.Error("autoClean must stay false when not requested")
+	}
+	if ex, ac := notifyPlan("", true, true); ex != nil || ac {
+		t.Errorf("--settings without a value must disable auto-clean: got %v, %v", ex, ac)
+	}
+}
+
+func TestFlagValue(t *testing.T) {
+	cases := []struct {
+		args  []string
+		want  string
+		found bool
+	}{
+		{[]string{"dscan", "notify", "--clean", "--settings", "/a b/s.json"}, "/a b/s.json", true},
+		{[]string{"dscan", "notify", "--settings=/x.json"}, "/x.json", true},
+		{[]string{"dscan", "notify"}, "", false},
+		{[]string{"dscan", "notify", "--settings"}, "", true}, // flag without a value
+	}
+	for _, c := range cases {
+		got, found := flagValue(c.args, "--settings")
+		if got != c.want || found != c.found {
+			t.Errorf("flagValue(%v) = %q, %v; want %q, %v", c.args, got, found, c.want, c.found)
+		}
+	}
+}
+
+func TestRunNotifyHonoursSettings(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		settings func(home string) string
+	}{
+		{"excluded folder", func(home string) string {
+			return writeSettings(t, `{"excludes":["`+filepath.Join(home, ".npm")+`"]}`)
+		}},
+		{"unreadable settings", func(string) string { return writeSettings(t, `{"excludes":`) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home := t.TempDir()
+			mkfile(t, filepath.Join(home, ".npm", "blob"), 4000)
+			t.Setenv("HOME", home)
+			t.Setenv("DSCAN_NO_NOTIFY", "1")
+			t.Setenv("DSCAN_TRASH_DIR", t.TempDir())
+
+			runNotify(true, c.settings(home), true)
+
+			if _, err := os.Stat(filepath.Join(home, ".npm", "blob")); err != nil {
+				t.Errorf("auto-clean must not touch it: %v", err)
+			}
+		})
 	}
 }

@@ -286,12 +286,13 @@ ipcMain.handle('dscan:uninstall', async () => {
 })
 
 const store = new Store(app.getPath('userData'))
+const settingsPath = () => join(app.getPath('userData'), 'settings.json')
 ipcMain.handle('dscan:getSettings', () => store.getSettings())
 ipcMain.handle('dscan:setSettings', (_e, partial) => store.setSettings(partial))
 ipcMain.handle('dscan:getHistory', () => store.getHistory())
 ipcMain.handle('dscan:addHistory', (_e, entry) => store.addHistory(entry))
 ipcMain.handle('dscan:setSchedule', (_e, opts: { cadence: Cadence; autoClean: boolean }) =>
-  applySchedule(opts.cadence, opts.autoClean, resolveSidecar()),
+  applySchedule(opts.cadence, opts.autoClean, resolveSidecar(), settingsPath()),
 )
 
 ipcMain.handle('dscan:pickFolder', async () => {
@@ -302,7 +303,23 @@ ipcMain.handle('dscan:pickFolder', async () => {
   return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0]
 })
 
-app.whenReady().then(createWindow)
+// Jobs installed by older versions have no --settings argument, so they ignore
+// excluded folders. Rewrite the installed job once per launch. Best-effort: a
+// failure here must never block or crash startup.
+function reapplySchedule() {
+  try {
+    const st = store.getSettings()
+    if ((st.schedule ?? 'off') === 'off') return
+    applySchedule(st.schedule as Cadence, st.scheduleAutoClean ?? false, resolveSidecar(), settingsPath())
+  } catch {
+    /* ignore */
+  }
+}
+
+app.whenReady().then(() => {
+  createWindow()
+  reapplySchedule()
+})
 app.on('window-all-closed', () => {
   sidecar?.stop()
   psPoller?.stop()

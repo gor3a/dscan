@@ -2,10 +2,13 @@
 package main
 
 import (
+	"encoding/json"
+	"errors"
 	"flag"
 	"fmt"
 	"os"
 	"runtime"
+	"strings"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -43,11 +46,68 @@ func hasFlag(args []string, name string) bool {
 	return false
 }
 
+// flagValue returns the value of `--name value` or `--name=value` and whether
+// the flag is present at all (a trailing `--name` has found=true, value "").
+func flagValue(args []string, name string) (string, bool) {
+	for i, a := range args {
+		if a == name {
+			if i+1 < len(args) {
+				return args[i+1], true
+			}
+			return "", true
+		}
+		if v, ok := strings.CutPrefix(a, name+"="); ok {
+			return v, true
+		}
+	}
+	return "", false
+}
+
+// loadExcludes reads the desktop app's settings.json and returns its excludes
+// list. A missing file means no excludes; an unreadable or malformed file, or
+// an excludes value that is not an array of strings, is an error.
+func loadExcludes(path string) ([]string, error) {
+	data, err := os.ReadFile(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var s struct {
+		Excludes []string `json:"excludes"`
+	}
+	if err := json.Unmarshal(data, &s); err != nil {
+		return nil, err
+	}
+	return s.Excludes, nil
+}
+
+// notifyPlan decides what a scheduled run scans around and whether it may
+// auto-clean. Without --settings it is the plain CLI behaviour. If --settings
+// was given but the file cannot be used, the excludes are unknown, so it fails
+// safe: scan with none and never auto-clean.
+func notifyPlan(settingsPath string, settingsGiven, autoClean bool) (excludes []string, clean bool) {
+	if !settingsGiven {
+		return nil, autoClean
+	}
+	if settingsPath == "" {
+		return nil, false
+	}
+	ex, err := loadExcludes(settingsPath)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "dscan notify: cannot read settings, skipping auto-clean:", err)
+		return nil, false
+	}
+	return ex, autoClean
+}
+
 // runNotify scans caches, optionally cleans the SAFE selection, and posts a
 // desktop notification. Used by the scheduled background job (`dscan notify`).
-func runNotify(autoClean bool) {
+func runNotify(autoClean bool, settingsPath string, settingsGiven bool) {
 	home, _ := os.UserHomeDir()
-	items := engine.ScanAll(runtime.GOOS, home, false, nil, nil, nil)
+	excludes, autoClean := notifyPlan(settingsPath, settingsGiven, autoClean)
+	items := engine.ScanAll(runtime.GOOS, home, false, nil, nil, excludes)
 	var reclaimable int64
 	for _, it := range items {
 		if it.Tier == rules.Safe && it.Path != "" && it.EffectiveMethod() == rules.Remove {
@@ -85,7 +145,8 @@ func main() {
 	}
 
 	if isNotifyMode(os.Args) {
-		runNotify(hasFlag(os.Args, "--clean"))
+		settings, given := flagValue(os.Args, "--settings")
+		runNotify(hasFlag(os.Args, "--clean"), settings, given)
 		return
 	}
 
