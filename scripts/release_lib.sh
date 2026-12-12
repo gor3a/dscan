@@ -91,3 +91,56 @@ set_go_version() {
     { print }
   ' main.go > "$tmp" && mv "$tmp" main.go
 }
+
+# Oldest macOS the packaged app runs on, as a Homebrew symbol. Must match
+# LSMinimumSystemVersion in the built dscan.app/Contents/Info.plist. In a cask,
+# `depends_on macos: :monterey` means Monterey or newer (brew style rejects the
+# older ">= :monterey" spelling).
+CASK_MIN_MACOS=":monterey"
+
+# is_sha256 STRING -> true (0) when STRING is 64 lowercase hex characters.
+is_sha256() {
+  printf '%s' "$1" | grep -Eq '^[0-9a-f]{64}$'
+}
+
+# render_cask VERSION ARM_SHA256 INTEL_SHA256 -> prints the Homebrew cask.
+# No uninstall stanza on purpose: Homebrew runs it on upgrades too, and removing
+# the scheduled-scan launch agent there would silently stop scheduled scans.
+# No auto_updates: the macOS app only notifies about updates.
+render_cask() {
+  local version="$1" arm="$2" intel="$3"
+  cat <<EOF
+cask "dscan" do
+  arch arm: "arm64", intel: "x64"
+
+  version "$version"
+  sha256 arm:   "$arm",
+         intel: "$intel"
+
+  url "$REPO_URL/releases/download/v#{version}/dscan-#{version}-#{arch}.dmg"
+  name "dscan"
+  desc "Disk scanner and cleaner"
+  homepage "$REPO_URL"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+  depends_on macos: $CASK_MIN_MACOS
+
+  app "dscan.app"
+  binary "#{appdir}/dscan.app/Contents/Resources/dscan"
+
+  zap launchctl: "com.gor3a.dscan",
+      trash:     [
+        "~/Library/Application Support/dscan",
+        "~/Library/Caches/com.gor3a.dscan",
+        "~/Library/LaunchAgents/com.gor3a.dscan.plist",
+        "~/Library/Logs/com.gor3a.dscan",
+        "~/Library/Preferences/com.gor3a.dscan.plist",
+        "~/Library/Saved Application State/com.gor3a.dscan.savedState",
+      ]
+end
+EOF
+}
