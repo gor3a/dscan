@@ -51,6 +51,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Documentation: on macOS dscan shows a banner with a download link when an
   update is available; it does not install updates by itself. The README and
   the 0.9.0 notes said it did.
+- Scheduled scans now skip your excluded folders. Before, the background scan
+  ignored them, and the opt-in auto-clean could delete caches inside an
+  excluded folder.
+- The sidecar's clean command only acts on items scanned for the tab that
+  asked, on every tab (it was already the case for Projects).
 
 ## [0.9.0] - 2026-06-15
 
