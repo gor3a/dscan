@@ -159,3 +159,17 @@ func TestProjectRootNeverUsesScanRoot(t *testing.T) {
 		}
 	}
 }
+
+func TestFindProjectsDropsArtifactCoveringExclude(t *testing.T) {
+	root := t.TempDir()
+	mkfileP(t, filepath.Join(root, "a", "node_modules", "pkg", "f"), 2048)
+	mkfileP(t, filepath.Join(root, "b", "node_modules", "f"), 4096)
+
+	var got []Project
+	ex := []string{filepath.Join(root, "a", "node_modules", "pkg")}
+	FindProjects(root, func(p Project) { got = append(got, p) }, nil, ex)
+
+	if len(got) != 1 || filepath.Base(got[0].Dir) != "b" {
+		t.Fatalf("want only b, got %+v", got)
+	}
+}

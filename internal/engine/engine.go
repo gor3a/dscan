@@ -35,7 +35,7 @@ func ScanAll(goos, home string, system bool, onItem func(rules.Item), cancel <-c
 			continue
 		}
 		path := e.Expand(home)
-		if scan.IsExcluded(path, excludes) || isDescendant(path, covered) {
+		if scan.IsExcluded(path, excludes) || scan.CoversExcluded(path, excludes) || isDescendant(path, covered) {
 			continue
 		}
 		size, _ := scan.DirSizeCancel(path, cancel)

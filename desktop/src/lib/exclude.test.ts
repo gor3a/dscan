@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { isExcluded, excludeTargetFor } from './exclude'
+import { isExcluded, coversExcluded, excludeTargetFor } from './exclude'
 import type { ItemDTO } from './protocol'
 
 const base: ItemDTO = {
@@ -21,6 +21,21 @@ describe('isExcluded', () => {
     expect(isExcluded('/a/b/c', ex)).toBe(true)
     expect(isExcluded('/a/bc', ex)).toBe(false)
     expect(isExcluded('/a', [])).toBe(false)
+  })
+})
+
+describe('coversExcluded', () => {
+  it('is true when an exclude equals or sits inside the path', () => {
+    expect(coversExcluded('/a/cache', ['/a/cache/keep'])).toBe(true)
+    expect(coversExcluded('/a/cache', ['/a/cache'])).toBe(true)
+  })
+
+  it('ignores siblings with a shared prefix, parents, empty excludes and path-less items', () => {
+    expect(coversExcluded('/a/cache', ['/a/cache-old/x'])).toBe(false)
+    expect(coversExcluded('/a/cache', ['/a'])).toBe(false)
+    expect(coversExcluded('/a/cache', [''])).toBe(false)
+    expect(coversExcluded('/a/cache', [])).toBe(false)
+    expect(coversExcluded('', ['/a'])).toBe(false)
   })
 })
 

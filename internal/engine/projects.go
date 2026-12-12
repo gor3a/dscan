@@ -49,6 +49,9 @@ func FindProjects(root string, onItem func(Project), cancel <-chan struct{}, exc
 		}
 		if kind, ok := artifactKind(d.Name(), filepath.Dir(path)); ok {
 			parent := filepath.Dir(path)
+			if scan.CoversExcluded(path, excludes) {
+				return fs.SkipDir // an exclude inside it: cleaning would delete that too
+			}
 			size, _ := scan.DirSizeCancel(path, cancel)
 			onItem(Project{
 				Path:     path,

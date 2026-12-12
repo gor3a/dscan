@@ -21,3 +21,25 @@ func TestIsExcluded(t *testing.T) {
 		t.Error("empty excludes should match nothing")
 	}
 }
+
+func TestCoversExcluded(t *testing.T) {
+	cases := []struct {
+		path string
+		ex   []string
+		want bool
+	}{
+		{"/a/cache", []string{"/a/cache/keep"}, true},   // exclude inside
+		{"/a/cache", []string{"/a/cache"}, true},        // equal
+		{"/a/cache", []string{"/a/cache-old/x"}, false}, // shared name prefix
+		{"/a/cache", []string{"/a"}, false},             // exclude above
+		{"/a/cache", []string{""}, false},               // empty ignored
+		{"/a/cache", nil, false},
+		{"", []string{"/a"}, false},                     // path-less command item
+		{"/a/cache/", []string{"/a/cache/keep"}, false}, // same trailing-sep semantics as IsExcluded
+	}
+	for _, c := range cases {
+		if got := CoversExcluded(c.path, c.ex); got != c.want {
+			t.Errorf("CoversExcluded(%q, %v) = %v, want %v", c.path, c.ex, got, c.want)
+		}
+	}
+}

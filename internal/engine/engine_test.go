@@ -44,3 +44,26 @@ func TestAutoSafeSelectionExcludesReviewKeepAndCommands(t *testing.T) {
 		t.Fatalf("expected only /a, got %+v", got)
 	}
 }
+
+func TestScanAllDropsItemCoveringExclude(t *testing.T) {
+	home := t.TempDir()
+	npm := filepath.Join(home, ".npm")
+	if err := writeTree(t, filepath.Join(npm, "_cacache", "keep"), 4096); err != nil {
+		t.Fatal(err)
+	}
+	if err := writeTree(t, npm, 4096); err != nil {
+		t.Fatal(err)
+	}
+	ex := []string{filepath.Join(npm, "_cacache", "keep")}
+
+	got := ScanAll("linux", home, false, nil, nil, ex)
+	if contains(got, npm) {
+		t.Fatalf("item covering an exclude must not be offered: %+v", got)
+	}
+	if contains(AutoSafeSelection(got), npm) {
+		t.Fatal("item covering an exclude must not be auto-selected")
+	}
+	if !contains(ScanAll("linux", home, false, nil, nil, nil), npm) {
+		t.Fatal("control: without the exclude the item is listed")
+	}
+}

@@ -6,7 +6,7 @@ import { cleanableIds, pruneSelection } from './lib/projectSelection'
 import type { ProjectsLayout } from './lib/projects'
 import type { SortBy } from './lib/sortItems'
 import { resolveTheme } from './lib/theme'
-import { isExcluded, excludeTargetFor } from './lib/exclude'
+import { isExcluded, coversExcluded, excludeTargetFor } from './lib/exclude'
 import { humanBytes } from './lib/format'
 import { HeroBar } from './components/HeroBar'
 import { CleanConfirmDialog } from './components/CleanConfirmDialog'
@@ -29,6 +29,9 @@ import { AboutModal } from './components/AboutModal'
 import { UninstallModal } from './components/UninstallModal'
 import { SettingsModal } from './components/SettingsModal'
 import type { DscanEvent, Request, Tier, ItemDTO, TreeNode, EventTab } from './lib/protocol'
+
+const hiddenByExclude = (path: string, excludes: string[]) =>
+  isExcluded(path, excludes) || coversExcluded(path, excludes)
 
 const KOFI = 'https://ko-fi.com/gor3a'
 const CONTACT = 'https://minasameh.com/contact'
@@ -251,14 +254,14 @@ export default function App() {
 
   const t = activeTab(s)
   const items = useMemo(
-    () => t.items.filter((i) => !isExcluded(i.path, excludes)),
+    () => t.items.filter((i) => !hiddenByExclude(i.path, excludes)),
     [t.items, excludes],
   )
   // Dialog markers follow the Projects slice, not the active tab (the dialog is global).
   const hiddenIds = useMemo(
     () =>
       hiddenSelectedIds(
-        s.projects.items.filter((i) => !isExcluded(i.path, excludes)),
+        s.projects.items.filter((i) => !hiddenByExclude(i.path, excludes)),
         s.projects.selection,
         projectsFilter,
         projectsRoot.current,

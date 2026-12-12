@@ -264,3 +264,23 @@ func TestRunNotifyHonoursSettings(t *testing.T) {
 		})
 	}
 }
+
+func TestRunNotifyCleanSparesItemCoveringExclude(t *testing.T) {
+	home := t.TempDir()
+	keep := filepath.Join(home, ".npm", "_cacache", "keep", "blob")
+	mkfile(t, keep, 4000)
+	mkfile(t, filepath.Join(home, ".npm", "other"), 4000)
+	t.Setenv("HOME", home)
+	t.Setenv("DSCAN_NO_NOTIFY", "1")
+	t.Setenv("DSCAN_TRASH_DIR", t.TempDir())
+	settings := writeSettings(t, `{"excludes":["`+filepath.Dir(keep)+`"]}`)
+
+	runNotify(true, settings, true)
+
+	if _, err := os.Stat(keep); err != nil {
+		t.Errorf("excluded folder inside a SAFE item must survive auto-clean: %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(home, ".npm", "other")); err != nil {
+		t.Errorf("whole item must be left alone: %v", err)
+	}
+}

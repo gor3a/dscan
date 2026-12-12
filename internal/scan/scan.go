@@ -82,7 +82,7 @@ func TopNLargestCancel(root string, n int, covered map[string]bool, cancel <-cha
 			break
 		}
 		p := filepath.Join(root, de.Name())
-		if IsExcluded(p, excludes) || overlapsCovered(p, covered) {
+		if IsExcluded(p, excludes) || CoversExcluded(p, excludes) || overlapsCovered(p, covered) {
 			continue
 		}
 		size, _ := DirSizeCancel(p, cancel)
