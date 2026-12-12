@@ -257,17 +257,17 @@ Initial release.
   required) for scripts/CI; `--system` to include system dirs; `--version`.
 - Cross-platform: macOS and Linux. Builds and tests run on both in CI.
 
-[Unreleased]: https://github.com/gor3a/disk-scan/compare/v0.9.0...HEAD
-[0.9.0]: https://github.com/gor3a/disk-scan/releases/tag/v0.9.0
-[0.8.0]: https://github.com/gor3a/disk-scan/releases/tag/v0.8.0
-[0.7.0]: https://github.com/gor3a/disk-scan/releases/tag/v0.7.0
-[0.6.1]: https://github.com/gor3a/disk-scan/releases/tag/v0.6.1
-[0.6.0]: https://github.com/gor3a/disk-scan/releases/tag/v0.6.0
-[0.5.1]: https://github.com/gor3a/disk-scan/releases/tag/v0.5.1
-[0.5.0]: https://github.com/gor3a/disk-scan/releases/tag/v0.5.0
-[0.4.0]: https://github.com/gor3a/disk-scan/releases/tag/v0.4.0
-[0.3.1]: https://github.com/gor3a/disk-scan/releases/tag/v0.3.1
-[0.3.0]: https://github.com/gor3a/disk-scan/releases/tag/v0.3.0
-[0.2.1]: https://github.com/gor3a/disk-scan/releases/tag/v0.2.1
-[0.2.0]: https://github.com/gor3a/disk-scan/releases/tag/v0.2.0
-[0.1.0]: https://github.com/gor3a/disk-scan/releases/tag/v0.1.0
+[Unreleased]: https://github.com/gor3a/dscan/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/gor3a/dscan/releases/tag/v0.9.0
+[0.8.0]: https://github.com/gor3a/dscan/releases/tag/v0.8.0
+[0.7.0]: https://github.com/gor3a/dscan/releases/tag/v0.7.0
+[0.6.1]: https://github.com/gor3a/dscan/releases/tag/v0.6.1
+[0.6.0]: https://github.com/gor3a/dscan/releases/tag/v0.6.0
+[0.5.1]: https://github.com/gor3a/dscan/releases/tag/v0.5.1
+[0.5.0]: https://github.com/gor3a/dscan/releases/tag/v0.5.0
+[0.4.0]: https://github.com/gor3a/dscan/releases/tag/v0.4.0
+[0.3.1]: https://github.com/gor3a/dscan/releases/tag/v0.3.1
+[0.3.0]: https://github.com/gor3a/dscan/releases/tag/v0.3.0
+[0.2.1]: https://github.com/gor3a/dscan/releases/tag/v0.2.1
+[0.2.0]: https://github.com/gor3a/dscan/releases/tag/v0.2.0
+[0.1.0]: https://github.com/gor3a/dscan/releases/tag/v0.1.0

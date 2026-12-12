@@ -2,7 +2,7 @@ import { autoUpdater } from 'electron-updater'
 import { app, ipcMain, shell, type BrowserWindow } from 'electron'
 import type { UpdateStatus } from '../src/lib/update'
 
-const RELEASES_URL = 'https://github.com/gor3a/disk-scan/releases/latest'
+const RELEASES_URL = 'https://github.com/gor3a/dscan/releases/latest'
 
 // initUpdater registers update IPC handlers (always) and, in packaged builds,
 // wires electron-updater to check GitHub on launch + every 6h and forward

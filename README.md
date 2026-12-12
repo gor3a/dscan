@@ -1,9 +1,9 @@
 # dscan
 
-[![CI](https://github.com/gor3a/disk-scan/actions/workflows/ci.yml/badge.svg)](https://github.com/gor3a/disk-scan/actions/workflows/ci.yml)
+[![CI](https://github.com/gor3a/dscan/actions/workflows/ci.yml/badge.svg)](https://github.com/gor3a/dscan/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Go Report Card](https://goreportcard.com/badge/github.com/gor3a/disk-scan)](https://goreportcard.com/report/github.com/gor3a/disk-scan)
-[![Latest release](https://img.shields.io/github/v/release/gor3a/disk-scan)](https://github.com/gor3a/disk-scan/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/gor3a/dscan)](https://github.com/gor3a/dscan/releases/latest)
 [![Support on Ko-fi](https://img.shields.io/badge/Support-Ko--fi-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/gor3a)
 
 Interactive disk scanner & cleaner for macOS and Linux — a friendly desktop app
@@ -20,7 +20,7 @@ selectable.
 ## Desktop app
 
 Download the latest `.dmg` (macOS), `.AppImage` or `.deb` (Linux) from the
-**[Releases page](https://github.com/gor3a/disk-scan/releases/latest)**.
+**[Releases page](https://github.com/gor3a/dscan/releases/latest)**.
 
 - **macOS**: signed with a Developer ID certificate and notarized by Apple —
   open the `.dmg`, drag dscan to Applications, and launch it normally (no

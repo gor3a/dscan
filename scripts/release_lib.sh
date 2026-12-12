@@ -2,7 +2,7 @@
 # Shared helpers for the dscan release scripts. Sourcing has no side effects.
 # Pure-ish functions are covered by release_lib_test.sh.
 
-REPO_URL="https://github.com/gor3a/disk-scan"
+REPO_URL="https://github.com/gor3a/dscan"
 
 die()  { printf 'error: %s\n' "$*" >&2; exit 1; }
 info() { printf '==> %s\n' "$*"; }

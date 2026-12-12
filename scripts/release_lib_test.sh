@@ -33,15 +33,15 @@ cat > "$cl" <<'EOF'
 ### Added
 - Old thing.
 
-[Unreleased]: https://github.com/gor3a/disk-scan/compare/v0.6.0...HEAD
-[0.6.0]: https://github.com/gor3a/disk-scan/releases/tag/v0.6.0
+[Unreleased]: https://github.com/gor3a/dscan/compare/v0.6.0...HEAD
+[0.6.0]: https://github.com/gor3a/dscan/releases/tag/v0.6.0
 EOF
 if is_unreleased_empty "$cl"; then bad "unreleased non-empty detected"; else ok "unreleased non-empty detected"; fi
 promote_changelog "$cl" 0.7.0 2026-06-11
 has   "dated section"     "$cl" "^## \[0.7.0\] - 2026-06-11$"
 has   "notes moved"       "$cl" "A new thing."
 has   "compare ref"       "$cl" "compare/v0.7.0\.\.\.HEAD"
-has   "tag ref"           "$cl" "^\[0.7.0\]: https://github.com/gor3a/disk-scan/releases/tag/v0.7.0$"
+has   "tag ref"           "$cl" "^\[0.7.0\]: https://github.com/gor3a/dscan/releases/tag/v0.7.0$"
 if is_unreleased_empty "$cl"; then ok "unreleased emptied"; else bad "unreleased emptied"; fi
 
 # --- extract_notes (stops before link refs) ---
