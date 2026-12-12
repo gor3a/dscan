@@ -298,14 +298,11 @@ func (s *server) runScan(tab string, system bool, cancel <-chan struct{}, exclud
 	s.emit(Event{Event: "scanDone", Tab: tab, Reclaimable: total})
 }
 
-// inScope reports whether id may be acted on by a command for tab. Projects
-// commands are limited to ids scanned for the projects tab: byID is global, so
-// without this a projects clean could resolve cleanup/toolchain ids, including
-// command items. Caller must hold s.mu.
+// inScope reports whether id may be acted on by a command for tab. Every tab
+// is limited to the ids scanned for that tab: byID is global, so without this a
+// clean for one tab could resolve another tab's ids (a projects clean reaching
+// cleanup/toolchain ids, including command items). Caller must hold s.mu.
 func (s *server) inScope(tab, id string) bool {
-	if tab != "projects" {
-		return true
-	}
 	_, ok := s.tabIDs[tab][id]
 	return ok
 }

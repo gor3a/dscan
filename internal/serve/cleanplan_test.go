@@ -104,6 +104,34 @@ func TestServeCleanIgnoresIDsFromOtherTabs(t *testing.T) {
 	}
 }
 
+func TestServeCleanIgnoresIDsFromOtherTabsAllTabs(t *testing.T) {
+	home := t.TempDir()
+	mkfile(t, filepath.Join(home, ".cache", "x", "f"), 4096)
+	cacheID := filepath.Join(home, ".cache")
+
+	s := newSession(t, "linux", home)
+	s.send(`{"cmd":"scan"}`)
+	s.waitCount("scanDone", 1)
+	// dry runs: planned bytes show which ids resolved
+	s.send(`{"cmd":"clean","tab":"toolchains","dryRun":true,"ids":["` + cacheID + `"]}`)
+	s.send(`{"cmd":"clean","tab":"cleanup","dryRun":true,"ids":["` + cacheID + `"]}`)
+	s.waitCount("cleanResult", 2)
+	evs := s.finish()
+
+	got := map[string]int64{}
+	for _, e := range evs {
+		if e.Event == "cleanResult" {
+			got[e.Tab] = e.Freed + e.Trashed
+		}
+	}
+	if got["toolchains"] != 0 {
+		t.Errorf("toolchains clean resolved a cleanup id (planned %d bytes)", got["toolchains"])
+	}
+	if got["cleanup"] == 0 {
+		t.Error("positive control failed: the cleanup id should resolve for the cleanup tab")
+	}
+}
+
 func TestBeginScanClearsRootOf(t *testing.T) {
 	s := &server{
 		byID:    map[string]rules.Item{"/r/a/node_modules": {}},

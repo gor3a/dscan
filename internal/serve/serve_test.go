@@ -331,7 +331,7 @@ func TestServeCleanDryRunRemovesNothing(t *testing.T) {
 	cacheID := filepath.Join(home, ".cache")
 	in := strings.NewReader(
 		`{"cmd":"scan"}` + "\n" +
-			`{"cmd":"clean","ids":["` + cacheID + `"],"dryRun":true}` + "\n")
+			`{"cmd":"clean","tab":"cleanup","ids":["` + cacheID + `"],"dryRun":true}` + "\n")
 	if err := Run(in, &out, "linux", home); err != nil {
 		t.Fatal(err)
 	}
