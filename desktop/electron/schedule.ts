@@ -1,10 +1,42 @@
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { writeFileSync, readFileSync, rmSync, existsSync, mkdirSync } from 'node:fs'
+import { writeFileSync, readFileSync, rmSync, existsSync, mkdirSync, statSync, copyFileSync, utimesSync, chmodSync, renameSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 
 export type Cadence = 'off' | 'daily' | 'weekly'
 const LABEL = 'com.gor3a.dscan'
+
+// AppImage: the bundled sidecar sits in a temporary mount that vanishes when the
+// app quits. Keep a stable copy for the scheduled job; returns src on any error.
+export function stableSidecar(src: string, destDir: string): string {
+  try {
+    const dest = join(destDir, 'dscan')
+    const s = statSync(src)
+    mkdirSync(destDir, { recursive: true })
+    let same = false
+    try {
+      const d = statSync(dest)
+      same = d.size === s.size && Math.floor(d.mtimeMs / 1000) === Math.floor(s.mtimeMs / 1000)
+    } catch {
+      // missing destination
+    }
+    if (!same) {
+      const tmp = `${dest}.${process.pid}.tmp`
+      try {
+        copyFileSync(src, tmp)
+        chmodSync(tmp, 0o755)
+        utimesSync(tmp, s.atime, s.mtime)
+        renameSync(tmp, dest)
+      } catch (e) {
+        rmSync(tmp, { force: true })
+        throw e
+      }
+    }
+    return dest
+  } catch {
+    return src
+  }
+}
 
 const xmlEscape = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
 

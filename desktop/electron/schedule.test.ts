@@ -1,6 +1,6 @@
 import { describe, it, expect, afterEach } from 'vitest'
-import { plistContent, systemdUnits, applySchedule, scheduleBlocked } from './schedule'
-import { mkdtempSync, existsSync, readdirSync, statSync, readFileSync, mkdirSync } from 'node:fs'
+import { plistContent, systemdUnits, applySchedule, scheduleBlocked, stableSidecar } from './schedule'
+import { mkdtempSync, existsSync, readdirSync, statSync, readFileSync, mkdirSync, writeFileSync, utimesSync, chmodSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -115,5 +115,43 @@ describe('scheduleBlocked', () => {
     expect(scheduleBlocked(true)).toBeNull()
     process.env.DSCAN_SCHEDULE_DIR = '/tmp/x'
     expect(scheduleBlocked(false)).toBeNull()
+  })
+})
+
+describe('stableSidecar', () => {
+  const mk = () => {
+    const root = mkdtempSync(join(tmpdir(), 'dscan-sc-'))
+    const src = join(root, 'src-dscan')
+    writeFileSync(src, 'binary-v1')
+    chmodSync(src, 0o644)
+    utimesSync(src, 1_700_000_000, 1_700_000_000)
+    return { src, dest: join(root, 'bin') }
+  }
+  it('copies a missing destination, executable, at <destDir>/dscan', () => {
+    const { src, dest } = mk()
+    const out = stableSidecar(src, dest)
+    expect(out).toBe(join(dest, 'dscan'))
+    expect(readFileSync(out, 'utf8')).toBe('binary-v1')
+    expect(statSync(out).mode & 0o100).toBeTruthy()
+    expect(readdirSync(dest)).toEqual(['dscan'])
+  })
+  it('does not rewrite an unchanged destination', () => {
+    const { src, dest } = mk()
+    const out = stableSidecar(src, dest)
+    const ino = statSync(out).ino
+    stableSidecar(src, dest)
+    expect(statSync(out).ino).toBe(ino)
+  })
+  it('replaces the destination when the source changed', () => {
+    const { src, dest } = mk()
+    const out = stableSidecar(src, dest)
+    writeFileSync(src, 'binary-v2-longer')
+    utimesSync(src, 1_800_000_000, 1_800_000_000)
+    stableSidecar(src, dest)
+    expect(readFileSync(out, 'utf8')).toBe('binary-v2-longer')
+  })
+  it('returns src and does not throw when the source is missing', () => {
+    const { dest } = mk()
+    expect(stableSidecar('/nonexistent/dscan', dest)).toBe('/nonexistent/dscan')
   })
 })
