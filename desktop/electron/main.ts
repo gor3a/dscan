@@ -303,22 +303,8 @@ ipcMain.handle('dscan:pickFolder', async () => {
   return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0]
 })
 
-// Jobs installed by older versions have no --settings argument, so they ignore
-// excluded folders. Rewrite the installed job once per launch. Best-effort: a
-// failure here must never block or crash startup.
-function reapplySchedule() {
-  try {
-    const st = store.getSettings()
-    if ((st.schedule ?? 'off') === 'off') return
-    applySchedule(st.schedule as Cadence, st.scheduleAutoClean ?? false, resolveSidecar(), settingsPath())
-  } catch {
-    /* ignore */
-  }
-}
-
 app.whenReady().then(() => {
   createWindow()
-  reapplySchedule()
 })
 app.on('window-all-closed', () => {
   sidecar?.stop()

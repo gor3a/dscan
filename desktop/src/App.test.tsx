@@ -257,3 +257,32 @@ describe('App projects clean path', () => {
     expect(msg).not.toHaveProperty('killLockers')
   })
 })
+
+describe('App schedule apply', () => {
+  const setup = (saved: Record<string, unknown>) => {
+    const setSchedule = vi.fn(() => Promise.resolve({ ok: true }))
+    let resolve!: (v: unknown) => void
+    const pending = new Promise((r) => (resolve = r))
+    Object.assign(window.dscan, { setSchedule, getSettings: () => pending })
+    return { setSchedule, load: () => act(async () => resolve(saved)) }
+  }
+
+  it('does not touch the job before settings load, then applies the saved cadence', async () => {
+    const { setSchedule, load } = setup({ staleDays: 30, schedule: 'daily', scheduleAutoClean: true })
+    render(<App />)
+    await act(async () => {})
+    expect(setSchedule).not.toHaveBeenCalled()
+    await load()
+    expect(setSchedule).toHaveBeenCalledWith({ cadence: 'daily', autoClean: true })
+    expect(setSchedule.mock.calls.some((c) => (c[0] as { cadence: string }).cadence === 'off')).toBe(false)
+  })
+
+  it('applies off after load when saved off', async () => {
+    const { setSchedule, load } = setup({ staleDays: 30 })
+    render(<App />)
+    await act(async () => {})
+    expect(setSchedule).not.toHaveBeenCalled()
+    await load()
+    expect(setSchedule).toHaveBeenCalledWith({ cadence: 'off', autoClean: false })
+  })
+})

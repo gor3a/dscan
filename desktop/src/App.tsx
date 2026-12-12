@@ -93,6 +93,7 @@ export default function App() {
   const [update, setUpdate] = useState<UpdateStatus>({ state: 'none' })
   const [stats, setStats] = useState({ total: 0, cleans: 0 })
   const [projectsFilter, setProjectsFilter] = useState('')
+  const [settingsLoaded, setSettingsLoaded] = useState(false)
 
   useEffect(() => window.dscan.onEvent((e) => dispatch({ type: 'event', event: e })), [])
 
@@ -104,6 +105,7 @@ export default function App() {
     })
     window.dscan.getSettings().then((set) => {
       dispatch({ type: 'setSettings', settings: set })
+      setSettingsLoaded(true)
       if (set.lastProjectRoot) projectsRoot.current = set.lastProjectRoot
     })
     window.dscan
@@ -137,12 +139,14 @@ export default function App() {
   }, [platform])
 
   // (Re)apply the OS scheduled-scan job when the schedule settings change.
+  // Not before settings load: the initial 'off' would remove the saved job.
   useEffect(() => {
+    if (!settingsLoaded) return
     window.dscan.setSchedule({
       cadence: s.settings.schedule ?? 'off',
       autoClean: s.settings.scheduleAutoClean ?? false,
     })
-  }, [s.settings.schedule, s.settings.scheduleAutoClean])
+  }, [settingsLoaded, s.settings.schedule, s.settings.scheduleAutoClean])
 
   const excludes = useMemo(() => s.settings.excludes ?? [], [s.settings.excludes])
 
