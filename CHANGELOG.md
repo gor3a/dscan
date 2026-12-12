@@ -59,6 +59,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   excluded folder.
 - The sidecar's clean command only acts on items scanned for the tab that
   asked, on every tab (it was already the case for Projects).
+- Linux AppImage: scheduled scans now run. The background job pointed at a
+  path inside the AppImage's temporary mount, which is gone once the app
+  quits; the app now keeps a copy of the scanner under its settings folder
+  for the job to use.
 
 ## [0.9.0] - 2026-06-15
 
