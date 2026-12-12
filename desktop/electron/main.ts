@@ -298,7 +298,7 @@ ipcMain.handle(
     applySchedule(
       opts.cadence,
       opts.autoClean,
-      process.env.APPIMAGE && opts.cadence !== 'off'
+      process.platform === 'linux' && process.env.APPIMAGE && opts.cadence !== 'off'
         ? stableSidecar(resolveSidecar(), join(app.getPath('userData'), 'bin'))
         : resolveSidecar(),
       settingsPath(),

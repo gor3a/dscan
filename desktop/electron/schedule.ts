@@ -16,7 +16,10 @@ export function stableSidecar(src: string, destDir: string): string {
     let same = false
     try {
       const d = statSync(dest)
-      same = d.size === s.size && Math.floor(d.mtimeMs / 1000) === Math.floor(s.mtimeMs / 1000)
+      same =
+        d.size === s.size &&
+        Math.floor(d.mtimeMs / 1000) === Math.floor(s.mtimeMs / 1000) &&
+        readFileSync(src).equals(readFileSync(dest))
     } catch {
       // missing destination
     }
@@ -33,7 +36,8 @@ export function stableSidecar(src: string, destDir: string): string {
       }
     }
     return dest
-  } catch {
+  } catch (e) {
+    console.warn('stableSidecar:', e)
     return src
   }
 }

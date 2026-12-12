@@ -1,6 +1,6 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { plistContent, systemdUnits, applySchedule, scheduleBlocked, stableSidecar } from './schedule'
-import { mkdtempSync, existsSync, readdirSync, statSync, readFileSync, mkdirSync, writeFileSync, utimesSync, chmodSync } from 'node:fs'
+import { mkdtempSync, existsSync, readdirSync, statSync, readFileSync, mkdirSync, writeFileSync, utimesSync, chmodSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -119,8 +119,13 @@ describe('scheduleBlocked', () => {
 })
 
 describe('stableSidecar', () => {
+  const roots: string[] = []
+  afterEach(() => {
+    for (const r of roots.splice(0)) rmSync(r, { recursive: true, force: true })
+  })
   const mk = () => {
     const root = mkdtempSync(join(tmpdir(), 'dscan-sc-'))
+    roots.push(root)
     const src = join(root, 'src-dscan')
     writeFileSync(src, 'binary-v1')
     chmodSync(src, 0o644)
@@ -150,8 +155,19 @@ describe('stableSidecar', () => {
     stableSidecar(src, dest)
     expect(readFileSync(out, 'utf8')).toBe('binary-v2-longer')
   })
+  it('replaces the destination when size and mtime match but bytes differ', () => {
+    const { src, dest } = mk()
+    const out = stableSidecar(src, dest)
+    writeFileSync(src, 'binary-v2')
+    utimesSync(src, 1_700_000_000, 1_700_000_000)
+    stableSidecar(src, dest)
+    expect(readFileSync(out, 'utf8')).toBe('binary-v2')
+  })
   it('returns src and does not throw when the source is missing', () => {
     const { dest } = mk()
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     expect(stableSidecar('/nonexistent/dscan', dest)).toBe('/nonexistent/dscan')
+    expect(warn).toHaveBeenCalled()
+    warn.mockRestore()
   })
 })
