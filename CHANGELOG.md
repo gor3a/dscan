@@ -24,12 +24,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   filter is hiding). It also flags projects with uncommitted git changes and
   lists the running processes that are using the files; these are warnings only
   and nothing is stopped. Esc closes dialogs.
+- **Curated cache catalog.** Clean up now lists specific developer caches as
+  SAFE (Homebrew, Yarn, CocoaPods, Swift PM, pip, uv, Playwright browsers, the
+  Go build cache, node-gyp headers, the Cargo git cache, watchOS and tvOS
+  DeviceSupport) and specific application caches as REVIEW, which go to the
+  Trash (Spotify, Slack, Teams, Zoom, Discord, Figma, Obsidian, Notion, Claude,
+  ChatGPT, Chrome). Xcode Archives are listed as REVIEW.
 
 ### Changed
 
 - Cleaning on the Projects tab no longer stops processes that are using the
   files; the confirmation lists them instead. Projects commands only act on
   projects-tab items.
+- Clean up no longer offers all of `~/Library/Caches` (macOS) or `~/.cache`
+  (Linux) as one SAFE item. Only the catalogued caches are offered, so the
+  pre-selected total can be smaller than in 0.9.0.
+- Xcode DerivedData is locked while Xcode is running.
+- Electron 43 (was 31).
 
 ### Fixed
 
@@ -37,6 +48,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   selected before the exclude.
 - Projects tab: rows showed the artifact name (e.g. `.next`) instead of the
   project name.
+- Documentation: on macOS dscan shows a banner with a download link when an
+  update is available; it does not install updates by itself. The README and
+  the 0.9.0 notes said it did.
 
 ## [0.9.0] - 2026-06-15
 
