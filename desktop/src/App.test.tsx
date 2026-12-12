@@ -286,3 +286,42 @@ describe('App schedule apply', () => {
     expect(setSchedule).toHaveBeenCalledWith({ cadence: 'off', autoClean: false })
   })
 })
+
+describe('App cleanup clean path with excludes', () => {
+  const cat = (path: string, label: string): ItemDTO => ({
+    id: path,
+    path,
+    label,
+    bytes: 1000,
+    category: 'Caches',
+    tier: 'SAFE',
+    method: 'remove',
+    source: 'catalog',
+    selectable: true,
+  })
+
+  it('never sends a still-selected row that an exclude beneath it hid', async () => {
+    render(<App />)
+    await act(async () => {})
+    const a = cat('/h/.npm', 'npm cache')
+    const b = cat('/h/.pip', 'pip cache')
+    const keep = cat('/h/.npm/keep', 'keep dir')
+    act(() => {
+      emit({ event: 'item', tab: 'cleanup', item: a })
+      emit({ event: 'item', tab: 'cleanup', item: b })
+      emit({ event: 'item', tab: 'cleanup', item: keep })
+    })
+    // Touch the tab: toggle pip off and on so the selection is user-owned.
+    fireEvent.click(screen.getByText('pip cache'))
+    fireEvent.click(screen.getByText('pip cache'))
+    // Exclude a folder inside the selected npm row.
+    const row = screen.getByText('keep dir').closest('.group') as HTMLElement
+    fireEvent.click(row.querySelector('[aria-label="Exclude from scans"]') as HTMLElement)
+    await waitFor(() => expect(screen.queryByText('npm cache')).not.toBeInTheDocument())
+
+    send.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: /Free up/ }))
+    const req = send.mock.calls.find((c) => c[0].cmd === 'clean')![0]
+    expect(req.ids).toEqual(['/h/.pip'])
+  })
+})

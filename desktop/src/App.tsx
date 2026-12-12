@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { reduce, initialState, activeTab, type Tab, type Settings, type CleanResult } from './state'
-import { toggle, toggleGroup, selectedIds, selectedTotal, defaultSelection } from './lib/selection'
+import { toggle, toggleGroup, selectedTotal, defaultSelection } from './lib/selection'
 import { staleSelection, hiddenSelectedIds } from './lib/projects'
 import { cleanableIds, pruneSelection } from './lib/projectSelection'
 import type { ProjectsLayout } from './lib/projects'
@@ -344,7 +344,8 @@ export default function App() {
   // Non-Projects tabs keep the one-click flow. Projects goes through the plan
   // dialog: openCleanPlan -> CleanConfirmDialog -> confirmProjectsClean.
   const doClean = () => {
-    const ids = selectedIds(t.selection)
+    // Only rows still visible: an exclude may have hidden a selected row.
+    const ids = cleanableIds(t.selection, items)
     pendingCount.current = ids.length
     dispatch({ type: 'startClean', ids })
     window.dscan.send({ cmd: 'clean', ids, tab: s.tab as EventTab })
@@ -505,6 +506,7 @@ export default function App() {
           onChangeFolder={onMapChangeFolder}
           onReveal={(p) => window.dscan.reveal(p)}
           onExclude={onMapExclude}
+          excludes={excludes}
           onTrash={(node) => setTrashTarget(node)}
         />
       ) : s.tab === 'apps' ? (

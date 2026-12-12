@@ -3,6 +3,7 @@ import { Map as MapIcon, ChevronRight, ExternalLink, Ban, Trash2 } from 'lucide-
 import type { TreeNode } from '../lib/protocol'
 import { squarify } from '../lib/treemap'
 import { humanBytes } from '../lib/format'
+import { isExcluded, coversExcluded } from '../lib/exclude'
 
 // warm depth-tinted palette (emerald → sand), cycled per tile in a level
 const SHADES = ['#1f7a5c', '#2f8d6c', '#3f9a78', '#b06d10', '#c98a2a', '#8a8076']
@@ -19,6 +20,7 @@ export function MapView({
   onReveal,
   onExclude,
   onTrash,
+  excludes,
 }: {
   tree: TreeNode | null
   scanning: boolean
@@ -30,10 +32,13 @@ export function MapView({
   onReveal: (path: string) => void
   onExclude: (path: string) => void
   onTrash: (node: TreeNode) => void
+  excludes: string[]
 }) {
   const [stack, setStack] = useState<TreeNode[]>([])
   const [selected, setSelected] = useState<TreeNode | null>(null)
   const [hover, setHover] = useState<TreeNode | null>(null)
+  const trashBlocked =
+    !!selected && (isExcluded(selected.path, excludes) || coversExcluded(selected.path, excludes))
 
   // Reset drill state whenever a new tree arrives (re-scan).
   useEffect(() => {
@@ -143,7 +148,9 @@ export function MapView({
             </button>
             <button
               onClick={() => onTrash(selected)}
-              className="flex items-center gap-1.5 rounded-md px-2 py-1 font-semibold text-[#b91c1c] hover:bg-paper"
+              disabled={trashBlocked}
+              title={trashBlocked ? 'Contains or sits inside a folder you excluded' : undefined}
+              className="flex items-center gap-1.5 rounded-md px-2 py-1 font-semibold text-[#b91c1c] hover:bg-paper disabled:cursor-not-allowed disabled:opacity-40"
             >
               <Trash2 size={14} strokeWidth={1.75} /> Move to Trash
             </button>
