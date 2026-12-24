@@ -1,8 +1,10 @@
 package history
 
 import (
+	"path/filepath"
 	"slices"
 	"sort"
+	"strings"
 	"time"
 )
 
@@ -64,12 +66,18 @@ type Summary struct {
 // Regrowth joins the newest snapshot of each kind with the clean records: a
 // snapshot item has grown back when its path's most recent successful remove
 // is older than the snapshot. What the remove left behind is subtracted.
-// Trashed, command and failed items never count.
+// Trashed, command and failed items never count, and a row trashed since the
+// snapshot is dropped. Of nested paths only the first one counted is kept, so
+// the same bytes are not added twice.
 func Regrowth(cleans []Clean, scans []Scan) Regrown {
 	type cleaned struct{ at, bytes, left int64 }
 	last := map[string]cleaned{}
+	trashed := map[string]int64{} // latest successful trash per path
 	for _, c := range cleans {
 		for _, it := range c.Items {
+			if it.Method == "trash" && it.Err == "" {
+				trashed[it.Path] = max(trashed[it.Path], c.At)
+			}
 			if it.Path == "" || it.Method != "remove" || it.Err != "" {
 				continue
 			}
@@ -109,7 +117,10 @@ func Regrowth(cleans []Clean, scans []Scan) Regrown {
 			}
 			seen[it.Path] = true // the freshest snapshot decides, even when it is noise
 			grown := it.Bytes - c.left
-			if grown < regrowMin {
+			if grown < regrowMin || trashed[it.Path] >= sc.At {
+				continue
+			}
+			if slices.ContainsFunc(out.Items, func(o RegrownItem) bool { return within(o.Path, it.Path) || within(it.Path, o.Path) }) {
 				continue
 			}
 			out.Bytes += grown
@@ -126,6 +137,11 @@ func Regrowth(cleans []Clean, scans []Scan) Regrown {
 		return out.Items[i].Path < out.Items[j].Path
 	})
 	return out
+}
+
+// within reports whether path lies below dir.
+func within(path, dir string) bool {
+	return strings.HasPrefix(path, dir+string(filepath.Separator))
 }
 
 // Summarize reduces the full history to what a view needs. It does not modify

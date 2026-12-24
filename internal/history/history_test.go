@@ -262,3 +262,56 @@ func TestRecordDoesNotReorderCallersItems(t *testing.T) {
 		t.Fatalf("caller's slices were reordered: %+v %+v", c.Items, sc.Items)
 	}
 }
+
+func TestFutureSnapshotDoesNotOutliveTheClockError(t *testing.T) {
+	s := Open(t.TempDir())
+	const day = int64(daySecs)
+	now := 1000 * day
+	item := []ScanItem{{Path: "/a", Label: "a", Bytes: 1}}
+	_ = s.RecordScan(Scan{At: now + 400*day, Kind: "cleanup", Items: item}) // the clock was wrong
+	_ = s.RecordScan(Scan{At: now + 400*day, Kind: "projects", Items: item})
+	_ = s.RecordScan(Scan{At: now + day, Kind: "projects", Items: item}) // a day ahead is tolerated
+	_ = s.RecordScan(Scan{At: now, Kind: "cleanup", Items: item})
+
+	_, scans := s.Load()
+	if len(scans) != 2 || scans[0].At != now || len(scans[0].Items) != 1 || scans[1].At != now+day {
+		t.Fatalf("want the normal scan with its items and the one a day ahead, got %+v", scans)
+	}
+}
+
+func TestClearAlsoForgetsTheLegacyLog(t *testing.T) {
+	dir := t.TempDir()
+	s := Open(dir)
+	_ = s.RecordClean(Clean{At: 1, Count: 1})
+	_ = s.RecordScan(Scan{At: 1, Kind: "cleanup"})
+	writeLegacy(t, dir, twoLegacy) // its import failed so far
+	if err := s.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	if c, sc := Open(dir).Load(); len(c) != 0 || len(sc) != 0 {
+		t.Fatalf("a cleared log must not come back, got %+v %+v", c, sc)
+	}
+}
+
+func TestWriteSweepsLeftoverTempFiles(t *testing.T) {
+	dir := t.TempDir()
+	s := Open(dir)
+	own, other := cleansFile+".123.tmp", scansFile+".456.tmp"
+	for _, name := range []string{own, other} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.RecordClean(Clean{At: 1, Count: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, own)); !os.IsNotExist(err) {
+		t.Errorf("the write should remove leftovers of its own file, stat err %v", err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, other)); err != nil {
+		t.Errorf("the other file's leftovers wait for its own next write: %v", err)
+	}
+	if cleans, _ := s.Load(); len(cleans) != 1 {
+		t.Errorf("the record itself must be stored, got %+v", cleans)
+	}
+}

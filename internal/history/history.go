@@ -145,8 +145,11 @@ func (s *Store) RecordScan(sc Scan) error {
 }
 
 // thin keeps, per kind, the last snapshot of each UTC day for trendDays, and
-// leaves the item list only on the newest snapshot of each kind.
+// leaves the item list only on the newest snapshot of each kind. now is the time
+// of the snapshot being added; anything more than a day later was stamped by a
+// wrong clock and would stay "newest", hiding all regrowth, so it is dropped.
 func thin(recs []Scan, now int64) []Scan {
+	recs = slices.DeleteFunc(recs, func(r Scan) bool { return r.At > now+daySecs })
 	sort.SliceStable(recs, func(i, j int) bool { return recs[i].At < recs[j].At })
 	type dayKey struct {
 		kind string
@@ -183,8 +186,9 @@ func (s *Store) Load() ([]Clean, []Scan) {
 	return cleans, scans
 }
 
-// Clear forgets everything. It removes only the two history files and any
-// temp files an interrupted write left behind.
+// Clear forgets everything. It removes only the history files, the desktop
+// app's old log if it was never imported, and temp files an interrupted write
+// left behind.
 func (s *Store) Clear() error {
 	if s == nil {
 		return nil
@@ -194,11 +198,22 @@ func (s *Store) Clear() error {
 		return err
 	}
 	defer unlock()
-	for _, name := range []string{cleansFile, scansFile} {
+	for _, name := range []string{cleansFile, scansFile, legacyFile} {
 		if err := os.Remove(filepath.Join(s.dir, name)); err != nil && !os.IsNotExist(err) {
 			return err
 		}
 	}
+	for _, name := range []string{cleansFile, scansFile} {
+		if err := s.sweep(name); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sweep removes the temp files that killed writes of name left behind. Call it
+// under the lock, or it could take a live writer's file.
+func (s *Store) sweep(name string) error {
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -207,13 +222,11 @@ func (s *Store) Clear() error {
 		return err
 	}
 	for _, e := range entries {
-		for _, name := range []string{cleansFile, scansFile} {
-			if ok, _ := filepath.Match(name+".*.tmp", e.Name()); !ok {
-				continue
-			}
-			if err := os.Remove(filepath.Join(s.dir, e.Name())); err != nil && !os.IsNotExist(err) {
-				return err
-			}
+		if ok, _ := filepath.Match(name+".*.tmp", e.Name()); !ok {
+			continue
+		}
+		if err := os.Remove(filepath.Join(s.dir, e.Name())); err != nil && !os.IsNotExist(err) {
+			return err
 		}
 	}
 	return nil
@@ -231,6 +244,7 @@ func update[T any](s *Store, name string, fn func([]T) []T) error {
 		return err
 	}
 	defer unlock()
+	_ = s.sweep(name) // leftovers only waste space
 	path := filepath.Join(s.dir, name)
 	recs, err := readLines[T](path)
 	if err != nil {

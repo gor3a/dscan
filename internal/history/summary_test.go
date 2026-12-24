@@ -215,3 +215,45 @@ func TestSummarizeMonthsFollowNowsZone(t *testing.T) {
 		t.Fatalf("clean belongs to November: oct=%+v nov=%+v", got[10], got[11])
 	}
 }
+
+func TestRegrowthCountsNestedFoldersOnce(t *testing.T) {
+	cleans := []Clean{{At: 100, Items: []CleanItem{
+		rm("/h/.gradle", 900*mib, 0), rm("/h/.gradle/caches", 800*mib, 0), rm("/h/.gradle-x", 9*mib, 0),
+	}}}
+	snap := func(at int64, kind string, items ...ScanItem) Scan { return Scan{At: at, Kind: kind, Items: items} }
+	caches := ScanItem{Path: "/h/.gradle/caches", Label: "Gradle caches", Bytes: 500 * mib}
+	whole := ScanItem{Path: "/h/.gradle", Label: ".gradle", Bytes: 510 * mib}
+	sibling := ScanItem{Path: "/h/.gradle-x", Label: "x", Bytes: 5 * mib} // a shared prefix is not nesting
+
+	got := Regrowth(cleans, []Scan{snap(300, "cleanup", caches), snap(200, "projects", whole, sibling)})
+	if len(got.Items) != 2 || got.Items[0].Path != caches.Path || got.Items[1].Path != sibling.Path || got.Bytes != 505*mib {
+		t.Errorf("ancestor after descendant: want the fresher row and the sibling, got %+v", got)
+	}
+	got = Regrowth(cleans, []Scan{snap(200, "cleanup", caches), snap(300, "projects", whole)})
+	if len(got.Items) != 1 || got.Items[0].Path != whole.Path || got.Bytes != 510*mib {
+		t.Errorf("descendant after ancestor: want the fresher row only, got %+v", got)
+	}
+}
+
+func TestRegrowthHidesWhatWasTrashedSince(t *testing.T) {
+	trashed := func(at int64, err string) Clean {
+		return Clean{At: at, Items: []CleanItem{{Path: "/a", Label: "a", Bytes: 9 * mib, Method: "trash", Err: err}}}
+	}
+	removed := Clean{At: 1, Items: []CleanItem{rm("/a", 9*mib, 0)}}
+	scans := []Scan{{At: 5, Kind: "cleanup", Items: []ScanItem{{Path: "/a", Label: "a", Bytes: 9 * mib}}}}
+	for _, c := range []struct {
+		name   string
+		cleans []Clean
+		rows   int
+	}{
+		{"trashed after the snapshot", []Clean{removed, trashed(6, "")}, 0},
+		{"trashed in the same second", []Clean{removed, trashed(5, "")}, 0},
+		{"trashed before the snapshot", []Clean{removed, trashed(4, "")}, 1},
+		{"failed trash", []Clean{removed, trashed(6, "busy")}, 1},
+		{"a trash alone starts nothing", []Clean{trashed(2, "")}, 0},
+	} {
+		if got := Regrowth(c.cleans, scans); len(got.Items) != c.rows {
+			t.Errorf("%s: want %d rows, got %+v", c.name, c.rows, got)
+		}
+	}
+}
