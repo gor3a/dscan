@@ -91,8 +91,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   delete leaves something behind: a partly removed item is reported as `partly
   removed, <size> left` (what did go counts as freed), and one nothing could be
   removed from as `still there after the delete (permission denied, in use or
-  recreated)`. A folder that was emptied but cannot itself be removed, such as
-  `~/Library/Logs` on macOS, counts as cleaned.
+  recreated)`, as is one whose leftovers cannot be read. Leftovers of 0 bytes,
+  such as an emptied `~/Library/Logs` on macOS that cannot itself be removed,
+  count as cleaned.
 - `dscan` now refuses an argument it does not understand, such as a folder after
   `--yes`, with status 2. Before, it was ignored.
 - Without a terminal, `dscan` prints a listing instead of trying to open the

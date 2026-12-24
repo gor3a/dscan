@@ -1,14 +1,18 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/gor3a/disk-scan/internal/clean"
 	"github.com/gor3a/disk-scan/internal/history"
 	"github.com/gor3a/disk-scan/internal/rules"
+	"github.com/gor3a/disk-scan/internal/serve"
 )
 
 const stillThere = "still there after the delete (permission denied, in use or recreated)"
@@ -164,5 +168,76 @@ func TestNotifyRefusesSettingsWithNoSettings(t *testing.T) {
 		if opened || !exists(blob) {
 			t.Errorf("%s: went on to scan (opened=%v) or cleaned", settings, opened)
 		}
+	}
+}
+
+// An empty folder that may not be removed holds nothing: not "0B left".
+func TestAnEmptySurvivingSubfolderIsCleaned(t *testing.T) {
+	survivorCases(t, func(t *testing.T, target string) {
+		mkfile(t, filepath.Join(target, "blob"), 5_000_000)
+		if err := os.MkdirAll(filepath.Join(target, "locked", "empty"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		readOnly(t, filepath.Join(target, "locked"))
+	}, func(t *testing.T, c *testCLI, target, mode string, code int) {
+		if !exists(filepath.Join(target, "locked", "empty")) || exists(filepath.Join(target, "blob")) {
+			t.Fatal("fixture: want only the empty subfolder left")
+		}
+		if code != exitOK || c.errOut.Len() != 0 {
+			t.Errorf("code=%d stderr=%q", code, c.errOut.String())
+		}
+		if mode == "json" {
+			if cr := c.jsonOut(t).Clean; cr.Freed != 5_000_000 || len(cr.Errors) != 0 || len(cr.Cleaned) != 1 {
+				t.Errorf("clean = %+v", cr)
+			}
+		}
+	})
+}
+
+// sealAfterScan makes dir unreadable between the scan and the clean.
+func sealAfterScan(t *testing.T, c *testCLI, dir string) {
+	t.Helper()
+	readOnly(t, dir) // skips as root and restores the mode
+	if err := os.Chmod(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	c.risks = func(context.Context, []serve.PlanArtifact) serve.Risks {
+		if err := os.Chmod(dir, 0); err != nil {
+			t.Fatal(err)
+		}
+		return serve.Risks{}
+	}
+}
+
+func TestAnUnreadableSurvivorIsNotCountedAsFreed(t *testing.T) {
+	c := newTestCLIAt(t, resolved(t.TempDir()))
+	nm := project(t, filepath.Join(c.home, "w", "p"))
+	mkfile(t, filepath.Join(nm, "sealed", "blob"), 9000)
+	sealAfterScan(t, c, filepath.Join(nm, "sealed"))
+	code := c.run([]string{"projects", filepath.Join(c.home, "w"), "--yes", "--json"})
+	cr := c.jsonOut(t).Clean
+	if code != exitError || cr.Freed != 0 || len(cr.Cleaned) != 0 || len(cr.Errors) != 1 || !strings.Contains(cr.Errors[0].Message, stillThere) {
+		t.Errorf("code=%d clean=%+v", code, cr)
+	}
+}
+
+// A delete that fails half-way has already removed things; the bare system
+// error does not say so.
+func TestAFailedDeleteSaysItMayBePartial(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "x")
+	cause := errors.New("lstat x: file name too long")
+	res := clean.Result{Actions: []clean.Action{
+		{Item: rules.Item{Path: path, Bytes: 5}, Method: rules.Remove, Err: cause},
+		{Item: rules.Item{Path: path, Bytes: 5}, Method: rules.Trash, Err: cause},
+	}}
+	got := flagSurvivors(res, false)
+	if err := got.Actions[0].Err; !errors.Is(err, cause) || err.Error() != "stopped part-way, some of it may already be deleted: "+cause.Error() {
+		t.Errorf("remove: %v", err)
+	}
+	if got.Actions[1].Err != cause || flagSurvivors(res, true).Actions[0].Err != cause || got.FreedBytes != 0 {
+		t.Errorf("only a real remove may be partial: %+v", got)
+	}
+	if res.Actions[0].Err != cause {
+		t.Error("the caller's result must not change: history stores it")
 	}
 }

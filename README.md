@@ -270,16 +270,15 @@ passed the other checks: `git` (`project`, `state`: `dirty`, `clean` or
 A delete can leave something behind (no permission, in use or recreated). This
 applies to `dscan --yes`, the other scan commands and the checklist:
 
-- A folder that was emptied but cannot itself be removed (such as
-  `~/Library/Logs` on macOS) counts as cleaned.
+- Leftovers of 0 bytes count as cleaned, such as an emptied folder that cannot
+  itself be removed (`~/Library/Logs` on macOS) or an empty subfolder.
 - A partly removed item is an error, `<path>: partly removed, <size> left`. What
   did go is counted as freed.
 - An item nothing could be removed from is an error, `<path>: still there after
-  the delete (permission denied, in use or recreated)`.
+  the delete (permission denied, in use or recreated)`. So is one whose leftovers
+  cannot be read; nothing of it is counted as freed.
 
-Either error ends the run with status 1. It is reported only when something was
-left behind: a leftover file, or anything still inside the folder, even an empty
-subfolder.
+Either error ends the run with status 1.
 
 Exit codes:
 

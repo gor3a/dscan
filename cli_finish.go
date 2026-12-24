@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -15,7 +16,6 @@ import (
 	"github.com/gor3a/disk-scan/internal/engine"
 	"github.com/gor3a/disk-scan/internal/history"
 	"github.com/gor3a/disk-scan/internal/rules"
-	"github.com/gor3a/disk-scan/internal/scan"
 	"github.com/gor3a/disk-scan/internal/serve"
 )
 
@@ -353,8 +353,8 @@ func changedSinceScan(path string) bool {
 
 // flagSurvivors returns res as the user should see it: clean.Run lets what the
 // system forbids to delete stay without reporting it, so a removal that left
-// something behind gets an error and only counts what really went. A folder
-// that was emptied but may not be removed itself (~/Library/Logs) is a success.
+// something behind gets an error and only counts what really went. Survivors
+// that hold no bytes (~/Library/Logs, an empty subfolder) are a success.
 // res stays as it was: history measures what is left on its own.
 func flagSurvivors(res clean.Result, dry bool) clean.Result {
 	if dry {
@@ -362,22 +362,21 @@ func flagSurvivors(res clean.Result, dry bool) clean.Result {
 	}
 	res.Actions = slices.Clone(res.Actions)
 	for i, a := range res.Actions {
-		if a.Err != nil || a.Method != rules.Remove || a.Item.Path == "" {
+		if a.Method != rules.Remove || a.Item.Path == "" {
 			continue
 		}
-		info, err := os.Lstat(a.Item.Path)
-		if errors.Is(err, os.ErrNotExist) {
+		if a.Err != nil {
+			res.Actions[i].Err = fmt.Errorf("stopped part-way, some of it may already be deleted: %w", a.Err)
 			continue
 		}
-		if err == nil && info.IsDir() {
-			if entries, err := os.ReadDir(a.Item.Path); err == nil && len(entries) == 0 {
-				continue
-			}
+		left, err := sizeLeft(a.Item.Path)
+		switch {
+		case err != nil:
+			left = a.Item.Bytes // unknown: claim nothing
+		case left == 0:
+			continue
 		}
-		left := a.Item.Bytes
-		if n, err := scan.DirSize(a.Item.Path); err == nil {
-			left = min(n, left)
-		}
+		left = min(left, a.Item.Bytes)
 		why := "still there after the delete (permission denied, in use or recreated)"
 		if left < a.Item.Bytes && !a.Gone {
 			why = fmt.Sprintf("partly removed, %s left", humized(left))
@@ -388,6 +387,25 @@ func flagSurvivors(res clean.Result, dry bool) clean.Result {
 		}
 	}
 	return res
+}
+
+// sizeLeft is the size of what is still at path, 0 when nothing is. Unlike
+// scan.DirSize it fails when it cannot see everything.
+func sizeLeft(path string) (int64, error) {
+	var total int64
+	err := filepath.WalkDir(path, func(_ string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			var info fs.FileInfo
+			if info, err = d.Info(); err == nil {
+				total += info.Size()
+			}
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil // gone meanwhile
+		}
+		return err
+	})
+	return total, err
 }
 
 // interactive opens the checklist over the scan with nothing pre-selected and
