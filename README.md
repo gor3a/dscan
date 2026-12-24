@@ -54,6 +54,9 @@ Highlights:
 - **Exclude folders** — mark folders dscan should never scan or clean.
 - **Scheduled scans** — in Settings: an optional background scan (daily or
   weekly) that notifies you, with an opt-in auto-clean of SAFE caches.
+- **History** — cleans are logged (what, when, how much), with space freed per
+  month and a list of what has grown back since you cleaned it. Scheduled scan
+  notifications name items instead of giving a bare total.
 - **Dark mode** — System / Light / Dark, following your OS by default.
 - **Self-update** — Linux installs updates in the background; macOS notifies and
   links to the download.
@@ -76,6 +79,8 @@ dscan --system     # also scan system dirs (slow, may need permissions)
 dscan --dry-run    # preview what would be cleaned, delete nothing
 dscan --yes        # non-interactive: clean all SAFE items (caches/build), no TTY needed
 dscan --yes --dry-run   # preview the non-interactive clean
+dscan history      # space freed so far, what grew back, recent cleans
+dscan history --clear   # forget the history (touches no other files)
 dscan --version
 ```
 
@@ -116,6 +121,13 @@ go build -o ~/.local/bin/dscan .   # ensure ~/.local/bin is on your PATH
 - KEEP (browser/messaging/SSH) → shown but never selectable.
 - A confirm screen summarizes deletes vs trash vs tool-cleanups before anything
   is touched; `--dry-run` performs no deletion at all.
+- dscan keeps a local log of its cleans and scans (names, paths, sizes and
+  results, never file contents) in its config directory:
+  `~/Library/Application Support/dscan` on macOS, `~/.config/dscan` (or
+  `$XDG_CONFIG_HOME/dscan`) on Linux. It never leaves your machine. Clear it
+  from the History view or with `dscan history --clear`. To record nothing, set
+  `DSCAN_NO_HISTORY=1` in the environment dscan runs in; scheduled scans and an
+  app opened from the desktop do not normally see variables set in your shell.
 
 ## Contributing
 

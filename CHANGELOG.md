@@ -30,6 +30,16 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   DeviceSupport) and specific application caches as REVIEW, which go to the
   Trash (Spotify, Slack, Teams, Zoom, Discord, Figma, Obsidian, Notion, Claude,
   ChatGPT, Chrome). Xcode Archives are listed as REVIEW.
+- **History and regrowth.** dscan now remembers what it cleaned. A History view
+  (footer link or the ⋯ menu) shows space freed per month, the most recent
+  cleans with their largest items, free space over time, and what has **grown
+  back** since you cleaned it; Clean up shows a one-line notice once 100 MiB or
+  more of the caches you deleted is back. Cleans from the app, the terminal
+  (`dscan`, `dscan --yes`) and the scheduled scan are all recorded, and
+  `dscan history` prints the total, what grew back and recent cleans. The log is
+  local only (`cleans.jsonl` / `scans.jsonl` in dscan's config directory); clear
+  it from the view or with `dscan history --clear`, or set `DSCAN_NO_HISTORY=1`
+  to record nothing.
 
 ### Changed
 
@@ -41,6 +51,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   pre-selected total can be smaller than in 0.9.0.
 - Xcode DerivedData is locked while Xcode is running.
 - Electron 43 (was 31).
+- Scheduled-scan notifications are specific: they name the biggest items
+  ("4.8GB can be freed. Biggest: Gradle caches 2.0GB, npm cache 1.4GB.") or,
+  when 100 MiB or more has grown back since you last cleaned, what grew back.
+  After an auto-clean they name what was freed. When they fire is unchanged.
+- The "reclaimed all time" total in About now comes from the engine's history
+  and includes terminal and scheduled cleans. The previous total is carried over
+  on first launch.
 
 ### Fixed
 
@@ -55,6 +72,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of a cache) now protects it: the item can no longer be cleaned. Before, the
   item stayed listed and cleaning it removed the excluded folder too. A large
   folder that contains an excluded folder stays listed, marked as protected.
+- A clean could be logged under the wrong tab if you switched tabs before it
+  finished.
 - Scheduled scans now skip your excluded folders. Before, the background scan
   ignored them, and the opt-in auto-clean could delete caches inside an
   excluded folder.
