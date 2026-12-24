@@ -74,6 +74,62 @@ export interface PlanProc {
   itemId: string // the plan item (artifact id) whose files the process is using
 }
 
+// --- history (internal/history Summary) ---------------------------------------
+
+export interface HistoryCleanItem {
+  path?: string
+  label: string
+  bytes: number
+  tier?: Tier
+  method?: Method
+  left?: number // bytes still there after a successful remove
+  err?: string // set when the item failed
+}
+
+export interface HistoryClean {
+  at: number // unix secs
+  source: 'desktop' | 'cli' | 'scheduled'
+  tab: string // cleanup | projects | toolchains | map | apps (imported records may differ)
+  freed: number
+  trashed: number
+  count: number // items attempted; items may be shorter or absent
+  items?: HistoryCleanItem[]
+}
+
+export interface HistoryMonth {
+  start: number
+  freed: number
+  trashed: number
+  cleans: number
+}
+
+export interface HistoryDiskPoint {
+  at: number
+  free: number
+  total: number
+  reclaimable: number
+}
+
+export interface RegrownItem {
+  path: string
+  label: string
+  kind: 'cleanup' | 'projects'
+  cleanedAt: number
+  cleanedBytes: number
+  bytes: number // how much has grown back
+}
+
+export interface HistorySummary {
+  freed: number
+  trashed: number
+  cleans: number
+  since?: number
+  months: HistoryMonth[]
+  disk?: HistoryDiskPoint[]
+  recent?: HistoryClean[]
+  regrowth: { bytes: number; asOf?: number; items?: RegrownItem[] }
+}
+
 export type DscanEvent =
   | { event: 'disk'; tab?: EventTab; disk: Disk }
   | { event: 'item'; tab?: EventTab; item: ItemDTO }
@@ -95,6 +151,7 @@ export type DscanEvent =
       timedOut?: boolean
     }
   | { event: 'cleanPlanDone'; tab?: EventTab; planId: string }
+  | { event: 'history'; history: HistorySummary }
   | { event: 'error'; message: string }
   | { event: 'host'; tab?: EventTab; host: { arch: 'appleSilicon' | 'other' } }
   | { event: 'app'; tab?: EventTab; app: AppDTO }
@@ -110,6 +167,8 @@ export type Request =
   | { cmd: 'apps' }
   | { cmd: 'appLeftovers'; path: string }
   | { cmd: 'uninstall'; tab?: EventTab; paths: string[] }
+  | { cmd: 'history' }
+  | { cmd: 'historyClear' }
 
 export function parseEvent(line: string): DscanEvent {
   return JSON.parse(line) as DscanEvent

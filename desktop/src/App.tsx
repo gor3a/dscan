@@ -84,7 +84,7 @@ export default function App() {
   const planSeq = useRef(0)
   const lastResult = useRef<CleanResult | undefined>(undefined)
   // Auto-selection follows incoming items until the user manually toggles.
-  const touched = useRef<Record<Tab, boolean>>({ cleanup: false, projects: false, toolchains: false, map: false, apps: false, schedule: false })
+  const touched = useRef<Record<Tab, boolean>>({ cleanup: false, projects: false, toolchains: false, map: false, apps: false, schedule: false, history: false })
   // Clean up rows the user had unticked, kept across a rescan they did not ask
   // for, so the default selection cannot tick them again.
   const unticked = useRef(new Set<string>())
