@@ -41,6 +41,9 @@ func (e *cliEnv) runProjects(args []string) int {
 	if err != nil {
 		return usageExit(err)
 	}
+	if why := scope.conflict(); why != "" {
+		return e.usageError(fs, "%s", why)
+	}
 	if len(pos) > 1 {
 		return e.usageError(fs, "one folder at a time, got %d", len(pos))
 	}

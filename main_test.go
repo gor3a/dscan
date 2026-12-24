@@ -677,6 +677,9 @@ func TestRunYes(t *testing.T) {
 			if c.wantErr {
 				want = exitError
 			}
+			if given && ignore {
+				want = exitUsage
+			}
 			if code != want {
 				t.Errorf("code = %d, want %d (stderr %s)", code, want, cli.errOut.String())
 			}

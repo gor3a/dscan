@@ -3,8 +3,11 @@ package main
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"os"
+	"path/filepath"
 	"slices"
 	"time"
 
@@ -256,6 +259,7 @@ func (e *cliEnv) autoClean(s scanResult, m modeFlags) (cleanRun, int) {
 		items = append(items, r.item)
 	}
 	res := clean.Run(items, clean.Options{DryRun: m.dryRun})
+	failRefused(&res, m.dryRun)
 	ran := cleanRun{res: res, dry: m.dryRun, at: e.now()}
 	// Every selected item is selectable, so Actions lines up with sel.
 	for i, a := range res.Actions {
@@ -276,7 +280,14 @@ func (e *cliEnv) autoClean(s scanResult, m modeFlags) (cleanRun, int) {
 	}
 
 	if m.json {
+		printSummary(io.Discard, e.stderr, res, m.dryRun) // the failures only
 		return ran, e.writeJSON(s, cr)
+	}
+	if m.dryRun && s.command == "projects" {
+		for _, a := range res.Actions { // in the order of the rows, as --json
+			kind := filepath.Base(a.Item.Path)
+			fmt.Fprintln(e.stdout, printable(fmt.Sprintf("  %9s  %-16s  %s", humized(a.Item.Bytes), kind, a.Item.Path)))
+		}
 	}
 	summary := res
 	summary.Skipped = append(slices.Clip(summary.Skipped), held...)
@@ -294,6 +305,26 @@ func (e *cliEnv) autoClean(s scanResult, m modeFlags) (cleanRun, int) {
 		return ran, exitError
 	}
 	return ran, exitOK
+}
+
+// failRefused turns a removal that left its path in place into an error:
+// clean.Run lets what the system forbids to delete stay without reporting it.
+func failRefused(res *clean.Result, dry bool) {
+	if dry {
+		return
+	}
+	for i, a := range res.Actions {
+		if a.Err != nil || a.Method != rules.Remove || a.Item.Path == "" {
+			continue
+		}
+		if _, err := os.Lstat(a.Item.Path); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		res.Actions[i].Err = fmt.Errorf("%s: could not be removed (permission denied or in use)", a.Item.Path)
+		if !a.Gone {
+			res.FreedBytes -= a.Item.Bytes
+		}
+	}
 }
 
 // interactive opens the checklist over the scan with nothing pre-selected and
@@ -330,6 +361,7 @@ func (e *cliEnv) interactive(s scanResult, m modeFlags) (cleanRun, int) {
 		return cleanRun{}, exitOK
 	}
 	res := clean.Run(sel, clean.Options{DryRun: m.dryRun})
+	failRefused(&res, m.dryRun)
 	ran := cleanRun{res: res, dry: m.dryRun, at: e.now()}
 	printSummary(e.stdout, e.stderr, res, m.dryRun)
 	for _, a := range res.Actions {

@@ -16,6 +16,8 @@ import (
 	"slices"
 	"strings"
 	"time"
+
+	"github.com/gor3a/disk-scan/internal/engine"
 )
 
 var projectKinds = []string{"node_modules", ".next", ".nuxt", ".svelte-kit", ".turbo", "__pycache__", ".gradle", "target", "dist", "build", "out"}
@@ -313,7 +315,7 @@ func trackedArtifact(ctx context.Context, finder *gitFinder, path string) string
 // and the words for stderr, or "", "". minAge is --older-than.
 func (e *cliEnv) yesGuard(root string, minAge time.Duration) func(row) (string, string) {
 	homes := e.allHomes()
-	recent := map[string]string{} // by project
+	recent := map[string]string{} // by project folder
 	git := newGitFinder()
 	return func(r row) (string, string) {
 		// lsof may not name such a path, and an unfinished check still cleans.
@@ -330,10 +332,13 @@ func (e *cliEnv) yesGuard(root string, minAge time.Duration) func(row) (string, 
 			return "not-a-project", "no project file beside it that could rebuild it"
 		}
 		if minAge > 0 {
-			why, done := recent[r.dto.Project]
+			// The scan never takes the scanned folder for a project; here it may be
+			// one, or naming a repository would ignore edits its parent sees.
+			project := engine.ProjectRoot(filepath.Dir(r.item.Path), filepath.Dir(root))
+			why, done := recent[project]
 			if !done {
-				why = recentlyChanged(context.Background(), r.dto.Project, e.now().Add(-minAge))
-				recent[r.dto.Project] = why
+				why = recentlyChanged(context.Background(), project, e.now().Add(-minAge))
+				recent[project] = why
 			}
 			if why != "" {
 				return "recent", why

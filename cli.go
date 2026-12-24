@@ -141,6 +141,14 @@ func (s *scopeFlags) register(fs *flag.FlagSet) {
 	fs.BoolVar(&s.noSettings, "no-settings", false, "ignore the desktop app's settings file and its excluded folders")
 }
 
+// conflict returns why the flags cannot be used together, or "".
+func (s *scopeFlags) conflict() string {
+	if s.settings.set && s.noSettings {
+		return "--settings and --no-settings cannot be used together"
+	}
+	return ""
+}
+
 // excludes resolves the folders to leave alone in a scan of dir: the desktop
 // app's saved list plus --exclude. When the saved list cannot be read it is
 // unknown what the user protected, so with --yes that is an error; otherwise a
@@ -396,6 +404,9 @@ func (e *cliEnv) runRoot(args []string) int {
 	pos, err := parseArgs(fs, args)
 	if err != nil {
 		return usageExit(err)
+	}
+	if why := scope.conflict(); why != "" {
+		return e.usageError(fs, "%s", why)
 	}
 	if len(pos) > 0 {
 		return e.usageError(fs, "unexpected argument %q: not a command (a command comes before its flags)", pos[0])

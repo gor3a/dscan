@@ -424,10 +424,10 @@ func TestRootYesJSONCountsOnlyWhatWasRemoved(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(npm, 0o755) })
-	if code := c.run([]string{"--yes", "--json"}); code != exitOK {
+	if code := c.run([]string{"--yes", "--json"}); code != exitError {
 		t.Fatalf("code=%d stderr=%s", code, c.errOut.String())
 	}
-	if cr := c.jsonOut(t).Clean; cr == nil || cr.Freed != 0 || len(cr.Errors) != 0 {
+	if cr := c.jsonOut(t).Clean; cr == nil || cr.Freed != 0 || len(cr.Cleaned) != 0 || len(cr.Errors) != 1 {
 		t.Fatalf("nothing could be removed, got %+v", cr)
 	}
 }
