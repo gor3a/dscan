@@ -7,6 +7,7 @@ import {
   groupState,
   toggleGroup,
 } from './selection'
+import { cleanableIds } from './projectSelection'
 import type { ItemDTO } from './protocol'
 
 const items: ItemDTO[] = [
@@ -74,5 +75,17 @@ describe('selection', () => {
     const sel = toggleGroup(new Set<string>(), items, 'KEEP')
     expect(sel.has('c')).toBe(false)
     expect(sel.size).toBe(0)
+  })
+})
+
+describe('unselectable rows that are still in the selection', () => {
+  const row = (id: string, selectable: boolean) =>
+    ({ id, bytes: 10, selectable }) as unknown as Parameters<typeof selectedTotal>[0][number]
+
+  it('never count toward the total or the clean ids', () => {
+    const items = [row('a', true), row('b', false)]
+    const sel = new Set(['a', 'b'])
+    expect(selectedTotal(items, sel)).toBe(10)
+    expect(cleanableIds(sel, items)).toEqual(['a'])
   })
 })

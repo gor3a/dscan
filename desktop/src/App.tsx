@@ -6,7 +6,7 @@ import { cleanableIds, pruneSelection } from './lib/projectSelection'
 import type { ProjectsLayout } from './lib/projects'
 import type { SortBy } from './lib/sortItems'
 import { resolveTheme } from './lib/theme'
-import { isExcluded, coversExcluded, excludeTargetFor } from './lib/exclude'
+import { applyExcludes, excludeTargetFor } from './lib/exclude'
 import { humanBytes } from './lib/format'
 import { HeroBar } from './components/HeroBar'
 import { CleanConfirmDialog } from './components/CleanConfirmDialog'
@@ -29,9 +29,6 @@ import { AboutModal } from './components/AboutModal'
 import { UninstallModal } from './components/UninstallModal'
 import { SettingsModal } from './components/SettingsModal'
 import type { DscanEvent, Request, Tier, ItemDTO, TreeNode, EventTab } from './lib/protocol'
-
-const hiddenByExclude = (path: string, excludes: string[]) =>
-  isExcluded(path, excludes) || coversExcluded(path, excludes)
 
 const KOFI = 'https://ko-fi.com/gor3a'
 const CONTACT = 'https://minasameh.com/contact'
@@ -254,14 +251,14 @@ export default function App() {
 
   const t = activeTab(s)
   const items = useMemo(
-    () => t.items.filter((i) => !hiddenByExclude(i.path, excludes)),
+    () => applyExcludes(t.items, excludes),
     [t.items, excludes],
   )
   // Dialog markers follow the Projects slice, not the active tab (the dialog is global).
   const hiddenIds = useMemo(
     () =>
       hiddenSelectedIds(
-        s.projects.items.filter((i) => !hiddenByExclude(i.path, excludes)),
+        applyExcludes(s.projects.items, excludes),
         s.projects.selection,
         projectsFilter,
         projectsRoot.current,
@@ -280,11 +277,11 @@ export default function App() {
   const setSelection = (sel: Set<string>) => dispatch({ type: 'setSelection', selection: sel })
   const onToggle = (id: string) => {
     touched.current[s.tab] = true
-    setSelection(toggle(t.selection, id, t.items))
+    setSelection(toggle(t.selection, id, items))
   }
   const onToggleGroup = (tier: Tier) => {
     touched.current[s.tab] = true
-    setSelection(toggleGroup(t.selection, t.items, tier))
+    setSelection(toggleGroup(t.selection, items, tier))
   }
 
   // Bulk selection from ProjectsView (card / select all / none / stale / kind group).
@@ -305,6 +302,17 @@ export default function App() {
     if (pruned !== t.selection) setSelection(pruned)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.tab, items])
+
+  // A row that just became protected loses its selection, so removing the
+  // exclude later does not silently bring it back.
+  useEffect(() => {
+    const locked = items.filter((i) => i.note && t.selection.has(i.id))
+    if (locked.length === 0) return
+    const next = new Set(t.selection)
+    for (const i of locked) next.delete(i.id)
+    setSelection(next)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, t.selection])
 
   // Re-derive the default selection as items stream in / the threshold changes,
   // until the user manually toggles this tab.

@@ -92,7 +92,11 @@ func (m *programModel) View() string {
 		case m.model.IsSelected(i):
 			check = "[x]"
 		}
-		out += fmt.Sprintf("%s%s %-32s %10s  %s\n", cursor, check, it.Label, humized(it.Bytes), it.Tier)
+		out += fmt.Sprintf("%s%s %-32s %10s  %s", cursor, check, it.Label, humized(it.Bytes), it.Tier)
+		if r := it.Reason(); r != "" {
+			out += "  " + r
+		}
+		out += "\n"
 	}
 	return out + footer
 }

@@ -53,8 +53,9 @@ export function pruneSelection(sel: Selection, items: ItemDTO[]): Selection {
   return kept.length === sel.size ? sel : new Set(kept)
 }
 
-// cleanableIds is what a clean may delete: selected AND still in items.
+// cleanableIds is what a clean may delete: selected AND still in items AND
+// selectable.
 export function cleanableIds(sel: Selection, items: ItemDTO[]): string[] {
-  const live = new Set(items.map((i) => i.id))
+  const live = new Set(selectable(items).map((i) => i.id))
   return [...sel].filter((id) => live.has(id)).sort()
 }

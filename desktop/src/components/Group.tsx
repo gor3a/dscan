@@ -27,7 +27,9 @@ export function Group({
     items.filter((i) => i.tier === tier),
     'size',
   )
-  const [open, setOpen] = useState(tier !== 'KEEP')
+  // KEEP starts folded, except when it holds a row with a note to read.
+  const [toggled, setOpen] = useState<boolean | null>(null)
+  const open = toggled ?? (tier !== 'KEEP' || rows.some((i) => i.note))
   if (rows.length === 0) return null
 
   const t = TIER[tier]
@@ -46,7 +48,7 @@ export function Group({
     <section className="rise mx-5 mb-3 overflow-hidden rounded-2xl border border-line bg-surface shadow-card">
       <div className="flex items-center gap-3 px-4 py-3">
         <Check state={state} onClick={selectable ? () => onToggleGroup(tier) : undefined} />
-        <button onClick={() => setOpen((o) => !o)} className="flex min-w-0 items-center gap-3 text-left">
+        <button onClick={() => setOpen(!open)} className="flex min-w-0 items-center gap-3 text-left">
           <span
             className={`inline-flex shrink-0 items-center gap-1.5 rounded-full px-2.5 py-1 text-[10px] font-bold tracking-wider ${t.pill}`}
           >

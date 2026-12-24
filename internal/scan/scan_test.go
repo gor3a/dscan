@@ -76,15 +76,3 @@ func TestTopNSkipsCoveredByPrefix(t *testing.T) {
 		}
 	}
 }
-
-func TestTopNLargestDropsFolderCoveringExclude(t *testing.T) {
-	home := t.TempDir()
-	writeFile(t, filepath.Join(home, "Docs", "work", "keep", "f"), 2000)
-	writeFile(t, filepath.Join(home, "Other", "f"), 2000)
-	ex := []string{filepath.Join(home, "Docs", "work", "keep")}
-
-	got := TopNLargestCancel(home, 10, map[string]bool{}, nil, ex)
-	if len(got) != 1 || got[0].Path != filepath.Join(home, "Other") {
-		t.Fatalf("want only Other listed, got %+v", got)
-	}
-}

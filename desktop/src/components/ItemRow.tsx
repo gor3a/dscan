@@ -29,6 +29,7 @@ export function ItemRow({
       <span className={`truncate text-[13.5px] ${locked ? 'text-ink-soft' : 'text-ink'}`}>
         {item.label}
       </span>
+      {item.note && <span className="shrink-0 text-[11.5px] text-keep">{item.note}</span>}
       {item.path && (
         <span className="ml-auto flex shrink-0 items-center opacity-0 transition-opacity group-hover:opacity-100">
           <button

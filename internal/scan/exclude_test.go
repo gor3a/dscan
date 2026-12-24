@@ -1,6 +1,12 @@
 package scan
 
-import "testing"
+import (
+	"os"
+	"path/filepath"
+	"testing"
+
+	"github.com/gor3a/disk-scan/internal/rules"
+)
 
 func TestIsExcluded(t *testing.T) {
 	ex := []string{"/a/b", "/x"}
@@ -41,5 +47,34 @@ func TestCoversExcluded(t *testing.T) {
 		if got := CoversExcluded(c.path, c.ex); got != c.want {
 			t.Errorf("CoversExcluded(%q, %v) = %v, want %v", c.path, c.ex, got, c.want)
 		}
+	}
+}
+
+func TestTopNKeepsRowCoveringExcludeAsProtected(t *testing.T) {
+	root := t.TempDir()
+	big := filepath.Join(root, "Documents")
+	mine := filepath.Join(big, "work", "x")
+	if err := os.MkdirAll(mine, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(mine, "blob"), make([]byte, 4096), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	got := TopNLargestCancel(root, 20, nil, nil, []string{mine})
+	if len(got) != 1 || got[0].Path != big || got[0].Bytes == 0 {
+		t.Fatalf("expected the Documents row, got %+v", got)
+	}
+	if got[0].Tier != rules.Keep || got[0].Selectable() {
+		t.Fatalf("row covering an exclude must be protected: %+v", got[0])
+	}
+	if got[0].Reason() != "Contains a folder you excluded" {
+		t.Fatalf("reason = %q", got[0].Reason())
+	}
+	if plain := TopNLargestCancel(root, 20, nil, nil, nil); plain[0].Tier != rules.Review || plain[0].Reason() != "" {
+		t.Fatalf("control: without the exclude the row is REVIEW with no reason: %+v", plain[0])
+	}
+	if ex := TopNLargestCancel(root, 20, nil, nil, []string{big}); len(ex) != 0 {
+		t.Fatalf("an excluded row itself stays hidden: %+v", ex)
 	}
 }

@@ -324,4 +324,60 @@ describe('App cleanup clean path with excludes', () => {
     const req = send.mock.calls.find((c) => c[0].cmd === 'clean')![0]
     expect(req.ids).toEqual(['/h/.pip'])
   })
+
+  const large: ItemDTO = {
+    ...cat('/h/Documents', '/h/Documents'),
+    bytes: 5000,
+    category: 'Large files',
+    tier: 'REVIEW',
+    method: 'trash',
+    source: 'heuristic',
+  }
+
+  it('keeps a selected large-folder row visible but protected once an exclude lands beneath it', async () => {
+    render(<App />)
+    await act(async () => {})
+    act(() => {
+      emit({ event: 'item', tab: 'cleanup', item: large })
+      emit({ event: 'item', tab: 'cleanup', item: cat('/h/.pip', 'pip cache') })
+      emit({ event: 'item', tab: 'cleanup', item: cat('/h/Documents/work', 'work dir') })
+    })
+    fireEvent.click(screen.getByText('/h/Documents'))
+    // Exclude the folder inside it, then drop that row's own selection from view.
+    const inner = screen.getByText('work dir').closest('.group') as HTMLElement
+    fireEvent.click(inner.querySelector('[aria-label="Exclude from scans"]') as HTMLElement)
+    await waitFor(() => expect(screen.queryByText('work dir')).not.toBeInTheDocument())
+
+    // Visible without expanding anything, locked, and says why.
+    const row = screen.getByText('/h/Documents').closest('.group') as HTMLElement
+    expect(row).toHaveTextContent('Contains a folder you excluded')
+    expect(row.querySelector('[aria-label="protected"]')).not.toBeNull()
+    expect(row.querySelector('[role="checkbox"]')).toBeNull()
+    fireEvent.click(screen.getByText('/h/Documents'))
+
+    send.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: /Free up/ }))
+    const req = send.mock.calls.find((c) => c[0].cmd === 'clean')![0]
+    expect(req.ids).toEqual(['/h/.pip'])
+  })
+
+  it('shows a scanned protected row with its reason and keeps it out of the clean ids', async () => {
+    window.dscan.getSettings = () =>
+      Promise.resolve({ staleDays: 30, excludes: ['/h/Documents/work'] }) as ReturnType<
+        typeof window.dscan.getSettings
+      >
+    render(<App />)
+    await act(async () => {})
+    act(() => {
+      emit({ event: 'item', tab: 'cleanup', item: { ...large, tier: 'KEEP', selectable: false } })
+      emit({ event: 'item', tab: 'cleanup', item: cat('/h/.pip', 'pip cache') })
+    })
+    const row = screen.getByText('/h/Documents').closest('.group') as HTMLElement
+    expect(row).toHaveTextContent('Contains a folder you excluded')
+
+    send.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: /Free up/ }))
+    const req = send.mock.calls.find((c) => c[0].cmd === 'clean')![0]
+    expect(req.ids).toEqual(['/h/.pip'])
+  })
 })
