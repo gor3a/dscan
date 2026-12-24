@@ -256,15 +256,19 @@ func (e *cliEnv) autoClean(s scanResult, m modeFlags) (cleanRun, int) {
 	}
 
 	items := make([]rules.Item, 0, len(sel))
+	idOf := map[string]string{} // every selected item has a path
 	for _, r := range sel {
 		items = append(items, r.item)
+		idOf[r.item.Path] = r.dto.ID
 	}
-	res := clean.Run(items, clean.Options{DryRun: m.dryRun})
+	res, changed := e.cleanItems(s, items, m.dryRun)
+	for _, it := range changed {
+		cr.Errors = append(cr.Errors, cleanError{ID: idOf[it.Path], Message: changedMessage(it)})
+	}
 	ran := cleanRun{res: res, dry: m.dryRun, at: e.now()}
 	res = flagSurvivors(res, m.dryRun)
-	// Every selected item is selectable, so Actions lines up with sel.
-	for i, a := range res.Actions {
-		id := sel[i].dto.ID
+	for _, a := range res.Actions {
+		id := idOf[a.Item.Path]
 		if a.Err != nil {
 			cr.Errors = append(cr.Errors, cleanError{ID: id, Message: a.Err.Error()})
 			continue
@@ -301,6 +305,48 @@ func (e *cliEnv) autoClean(s scanResult, m modeFlags) (cleanRun, int) {
 		return ran, exitError
 	}
 	return ran, exitOK
+}
+
+// cleanItems is clean.Run, except that a project artifact which is no longer
+// the folder the scan found is left alone, reported on stderr and returned in
+// changed. Each one is checked right before its own delete: the scan may be
+// minutes old, and the delete goes by path.
+func (e *cliEnv) cleanItems(s scanResult, items []rules.Item, dry bool) (res clean.Result, changed []rules.Item) {
+	opt := clean.Options{DryRun: dry}
+	if s.command != "projects" { // a catalog path may well pass through a link
+		return clean.Run(items, opt), nil
+	}
+	for _, it := range items {
+		if changedSinceScan(it.Path) {
+			changed = append(changed, it)
+			fmt.Fprintln(e.stderr, printable(fmt.Sprintf("  ! %s: %s", it.Label, changedMessage(it))))
+			continue
+		}
+		one := clean.Run([]rules.Item{it}, opt)
+		res.Actions = append(res.Actions, one.Actions...)
+		res.Skipped = append(res.Skipped, one.Skipped...)
+		res.FreedBytes += one.FreedBytes
+	}
+	return res, changed
+}
+
+func changedMessage(it rules.Item) string { return it.Path + ": changed since the scan" }
+
+// changedSinceScan reports a path that now leads somewhere else than when the
+// scan found it (its folder holds no symlink then, see canonicalRoot) or is no
+// longer a folder itself. A path that is gone has not changed: there is nothing
+// to delete.
+func changedSinceScan(path string) bool {
+	parent := filepath.Dir(path)
+	real, err := filepath.EvalSymlinks(parent)
+	if err != nil {
+		return !errors.Is(err, os.ErrNotExist)
+	}
+	if real != parent {
+		return true
+	}
+	info, err := os.Lstat(path)
+	return err == nil && !info.IsDir()
 }
 
 // flagSurvivors returns res as the user should see it: clean.Run lets what the
@@ -375,10 +421,13 @@ func (e *cliEnv) interactive(s scanResult, m modeFlags) (cleanRun, int) {
 	if !confirmed {
 		return cleanRun{}, exitOK
 	}
-	res := clean.Run(sel, clean.Options{DryRun: m.dryRun})
+	res, changed := e.cleanItems(s, sel, m.dryRun)
 	ran := cleanRun{res: res, dry: m.dryRun, at: e.now()}
 	res = flagSurvivors(res, m.dryRun)
 	printSummary(e.stdout, e.stderr, res, m.dryRun)
+	if len(changed) > 0 {
+		return ran, exitError
+	}
 	for _, a := range res.Actions {
 		if a.Err != nil {
 			return ran, exitError
