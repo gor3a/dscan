@@ -352,3 +352,66 @@ func TestServeCleanDuringProjectsScanIsNotRegrowth(t *testing.T) {
 		t.Fatalf("an artifact cleaned while the scan ran has not grown back: %+v", rg)
 	}
 }
+
+// projectsServer runs Projects scans directly against hist.
+func projectsServer(home string, hist *history.Store) *server {
+	return &server{opts: serveOpts{hist: hist}, home: home, goos: "darwin",
+		enc: json.NewEncoder(io.Discard), byID: map[string]rules.Item{},
+		tabIDs: map[string]map[string]struct{}{}, cancels: map[string]chan struct{}{}, rootOf: map[string]string{}}
+}
+
+func TestServeUnscannableProjectsRootKeepsTheLastSnapshot(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		root func(t *testing.T, good string) string
+	}{
+		{"missing", func(t *testing.T, _ string) string { return filepath.Join(t.TempDir(), "gone") }},
+		{"file", func(t *testing.T, _ string) string {
+			f := filepath.Join(t.TempDir(), "f")
+			mkfile(t, f, 1)
+			return f
+		}},
+		{"symlink", func(t *testing.T, good string) string {
+			l := filepath.Join(t.TempDir(), "link")
+			if err := os.Symlink(good, l); err != nil {
+				t.Fatal(err)
+			}
+			return l
+		}},
+		{"unreadable", func(t *testing.T, _ string) string {
+			if os.Geteuid() == 0 {
+				t.Skip("root reads everything")
+			}
+			d := t.TempDir()
+			if err := os.Chmod(d, 0); err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = os.Chmod(d, 0o700) })
+			return d
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			good := t.TempDir()
+			nm := filepath.Join(good, "proj", "node_modules")
+			mkfile(t, filepath.Join(nm, "x", "f"), 4096)
+			hist := history.Open(t.TempDir())
+			s := projectsServer(good, hist)
+			s.runScanProjects("projects", good, nil, nil)
+			s.runScanProjects("projects", tc.root(t, good), nil, nil)
+			_, scans := hist.Load()
+			if len(scans) != 1 || scans[0].Root != good || len(scans[0].Items) != 1 || scans[0].Items[0].Path != nm {
+				t.Fatalf("the good snapshot must survive untouched, got %+v", scans)
+			}
+		})
+	}
+}
+
+func TestServeEmptyProjectsRootStillWritesASnapshot(t *testing.T) {
+	root := t.TempDir()
+	hist := history.Open(t.TempDir())
+	projectsServer(root, hist).runScanProjects("projects", root, nil, nil)
+	_, scans := hist.Load()
+	if len(scans) != 1 || scans[0].Root != root || scans[0].Count != 0 {
+		t.Fatalf("a readable root with no artifacts is a real measurement, got %+v", scans)
+	}
+}

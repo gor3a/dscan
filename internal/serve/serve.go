@@ -285,9 +285,19 @@ func (s *server) runScanProjects(tab, root string, cancel <-chan struct{}, exclu
 		s.emit(Event{Event: "progress", Tab: tab, Phase: "projects", Scanned: n, Bytes: bytes, Path: p.Path})
 	}, cancel, excludes)
 	s.emit(Event{Event: "scanDone", Tab: tab, Reclaimable: bytes})
-	if !canceledCh(cancel) {
+	if !canceledCh(cancel) && listable(root) {
 		s.recordScan(history.NewScan(found, "desktop", "projects", root, d.Free, d.Total, started))
 	}
+}
+
+// listable reports whether FindProjects could actually look inside root.
+func listable(root string) bool {
+	fi, err := os.Lstat(root) // WalkDir does not follow a root symlink
+	if err != nil || !fi.IsDir() {
+		return false
+	}
+	_, err = os.ReadDir(root)
+	return err == nil
 }
 
 func (s *server) runScanToolchains(tab string, cancel <-chan struct{}) {
