@@ -2,8 +2,11 @@ package main
 
 import (
 	"fmt"
+	"strings"
+	"unicode"
 
 	tea "github.com/charmbracelet/bubbletea"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/gor3a/disk-scan/internal/rules"
 	"github.com/gor3a/disk-scan/internal/tui"
@@ -22,11 +25,34 @@ const (
 // line the terminal keeps below the view.
 const listChrome = 5
 
+// rowFixed is the width of a row besides the label: cursor, checkbox, size,
+// the spaces between them and the longest tier name. minLabel is how far the
+// label shrinks on a narrow terminal.
+const (
+	rowFixed = 25
+	minLabel = 5
+)
+
+// List view lines by how long they survive on a short terminal: the lowest
+// goes first. Item rows are never dropped.
+const (
+	keepNewline = iota
+	keepWarningGap
+	keepWarning
+	keepPosition
+	keepBlank
+	keepSelected
+	keepTitle
+	keepRow
+)
+
 type programModel struct {
 	model      *tui.Model
 	cursor     int
-	offset     int // index of the first visible row
-	height     int // terminal rows; 0 until the first WindowSizeMsg (show all)
+	offset     int  // index of the first visible row
+	sized      bool // a WindowSizeMsg arrived; until then show everything
+	width      int  // terminal columns; 0 if unknown
+	height     int  // terminal rows, meaningful once sized
 	labelWidth int
 	stage      stage
 	confirmed  bool
@@ -36,7 +62,7 @@ type programModel struct {
 func newProgram(items []rules.Item) *programModel {
 	width := 32
 	for _, it := range items {
-		width = max(width, len([]rune(it.Label)))
+		width = max(width, ansi.StringWidth(printable(it.Label)))
 	}
 	return &programModel{model: tui.New(items), labelWidth: min(width, 64)}
 }
@@ -46,7 +72,7 @@ func (m *programModel) Init() tea.Cmd { return nil }
 func (m *programModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.height = msg.Height
+		m.sized, m.width, m.height = true, msg.Width, msg.Height
 		m.scroll()
 	case tea.KeyMsg:
 		return m.key(msg)
@@ -57,6 +83,12 @@ func (m *programModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 func (m *programModel) key(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key.String() == "ctrl+c" {
 		return m, tea.Quit // always cancel, never confirm
+	}
+	if m.hidden() {
+		switch key.String() {
+		case " ", "enter", "y":
+			return m, nil // never act on what is not displayed
+		}
 	}
 	if m.stage == stageConfirm {
 		switch key.String() {
@@ -89,10 +121,13 @@ func (m *programModel) key(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	return m, nil
 }
 
+// hidden reports a terminal with no room to draw anything.
+func (m *programModel) hidden() bool { return m.sized && m.height <= 0 }
+
 // visible is how many item rows fit on screen.
 func (m *programModel) visible() int {
 	n := len(m.model.Items())
-	if m.height <= 0 {
+	if !m.sized {
 		return n
 	}
 	rows := m.height - listChrome
@@ -120,6 +155,9 @@ func (m *programModel) scroll() {
 }
 
 func (m *programModel) View() string {
+	if m.hidden() {
+		return ""
+	}
 	// The warning goes last: Bubble Tea drops the top lines of a view taller
 	// than the terminal.
 	var footer string
@@ -129,7 +167,23 @@ func (m *programModel) View() string {
 	if m.stage == stageConfirm {
 		return m.confirmView() + footer
 	}
-	out := fmt.Sprintf("dscan — space to toggle, enter to review, q to quit\nSELECTED: %s\n\n", humized(m.model.SelectedBytes()))
+	return m.listView()
+}
+
+func (m *programModel) listView() string {
+	type viewLine struct {
+		text string
+		keep int
+	}
+	lines := []viewLine{
+		{"dscan — space to toggle, enter to review, q to quit", keepTitle},
+		{"SELECTED: " + humized(m.model.SelectedBytes()), keepSelected},
+		{"", keepBlank},
+	}
+	labelWidth := m.labelWidth
+	if m.width > 0 {
+		labelWidth = max(min(labelWidth, m.width-rowFixed), minLabel)
+	}
 	items := m.model.Items()
 	end := min(m.offset+m.visible(), len(items))
 	for i := m.offset; i < end; i++ {
@@ -145,16 +199,50 @@ func (m *programModel) View() string {
 		case m.model.IsSelected(i):
 			check = "[x]"
 		}
-		out += fmt.Sprintf("%s%s %-*s %10s  %s", cursor, check, m.labelWidth, it.Label, humized(it.Bytes), it.Tier)
+		label := ansi.Truncate(printable(it.Label), labelWidth, "…")
+		label += strings.Repeat(" ", max(labelWidth-ansi.StringWidth(label), 0))
+		row := fmt.Sprintf("%s%s %s %10s  %s", cursor, check, label, humized(it.Bytes), it.Tier)
 		if r := it.Reason(); r != "" {
-			out += "  " + r
+			row += "  " + r
 		}
-		out += "\n"
+		lines = append(lines, viewLine{row, keepRow})
 	}
 	if end-m.offset < len(items) {
-		out += fmt.Sprintf("%d-%d of %d\n", m.offset+1, end, len(items))
+		lines = append(lines, viewLine{fmt.Sprintf("%d-%d of %d", m.offset+1, end, len(items)), keepPosition})
 	}
-	return out + footer
+	if m.warning != "" {
+		lines = append(lines, viewLine{"", keepWarningGap}, viewLine{m.warning, keepWarning})
+	}
+	lines = append(lines, viewLine{"", keepNewline}) // the trailing newline
+
+	// Bubble Tea drops the top lines of a view taller than the terminal, so
+	// drop the optional ones here instead.
+	for drop := keepNewline; m.sized && drop < keepRow; drop++ {
+		for i := len(lines) - 1; i >= 0 && len(lines) > m.height; i-- {
+			if lines[i].keep == drop {
+				lines = append(lines[:i], lines[i+1:]...)
+			}
+		}
+	}
+	out := make([]string, len(lines))
+	for i, l := range lines {
+		out[i] = printable(l.text)
+		if m.width > 0 {
+			out[i] = ansi.Truncate(out[i], m.width, "…")
+		}
+	}
+	return strings.Join(out, "\n")
+}
+
+// printable replaces control characters, which a file name may contain, so
+// that one line of text stays one line on screen.
+func printable(s string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) {
+			return '?'
+		}
+		return r
+	}, s)
 }
 
 // confirmView summarizes what will happen before any deletion.
