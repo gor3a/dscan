@@ -138,10 +138,11 @@ func TestRunNotifyClean(t *testing.T) {
 	home := t.TempDir()
 	mkfile(t, filepath.Join(home, ".npm", "blob"), 4000) // SAFE cache
 	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
 	t.Setenv("DSCAN_NO_NOTIFY", "1")
 	t.Setenv("DSCAN_TRASH_DIR", t.TempDir())
 
-	runNotify(true, "", false)
+	runNotify(true, "", false, false)
 
 	if _, err := os.Stat(filepath.Join(home, ".npm")); !os.IsNotExist(err) {
 		t.Error("notify --clean should remove the SAFE cache")
@@ -202,19 +203,19 @@ func TestLoadExcludes(t *testing.T) {
 func TestNotifyPlan(t *testing.T) {
 	good := writeSettings(t, `{"excludes":["/a"]}`)
 	bad := writeSettings(t, `{"excludes":`)
-	if ex, ac := notifyPlan("", false, true); ex != nil || !ac {
+	if ex, ac := notifyPlan("", false, true, true); ex != nil || !ac {
 		t.Errorf("no --settings: got %v, %v; want nil, true", ex, ac)
 	}
-	if ex, ac := notifyPlan(good, true, true); len(ex) != 1 || !ac {
+	if ex, ac := notifyPlan(good, true, false, true); len(ex) != 1 || !ac {
 		t.Errorf("good settings: got %v, %v; want [/a], true", ex, ac)
 	}
-	if ex, ac := notifyPlan(bad, true, true); ex != nil || ac {
+	if ex, ac := notifyPlan(bad, true, false, true); ex != nil || ac {
 		t.Errorf("unreadable settings must disable auto-clean: got %v, %v", ex, ac)
 	}
-	if _, ac := notifyPlan(bad, true, false); ac {
+	if _, ac := notifyPlan(bad, true, false, false); ac {
 		t.Error("autoClean must stay false when not requested")
 	}
-	if ex, ac := notifyPlan("", true, true); ex != nil || ac {
+	if ex, ac := notifyPlan("", true, false, true); ex != nil || ac {
 		t.Errorf("--settings without a value must disable auto-clean: got %v, %v", ex, ac)
 	}
 }
@@ -256,7 +257,7 @@ func TestRunNotifyHonoursSettings(t *testing.T) {
 			t.Setenv("DSCAN_NO_NOTIFY", "1")
 			t.Setenv("DSCAN_TRASH_DIR", t.TempDir())
 
-			runNotify(true, c.settings(home), true)
+			runNotify(true, c.settings(home), true, false)
 
 			if _, err := os.Stat(filepath.Join(home, ".npm", "blob")); err != nil {
 				t.Errorf("auto-clean must not touch it: %v", err)
@@ -275,12 +276,170 @@ func TestRunNotifyCleanSparesItemCoveringExclude(t *testing.T) {
 	t.Setenv("DSCAN_TRASH_DIR", t.TempDir())
 	settings := writeSettings(t, `{"excludes":["`+filepath.Dir(keep)+`"]}`)
 
-	runNotify(true, settings, true)
+	runNotify(true, settings, true, false)
 
 	if _, err := os.Stat(keep); err != nil {
 		t.Errorf("excluded folder inside a SAFE item must survive auto-clean: %v", err)
 	}
 	if _, err := os.Stat(filepath.Join(home, ".npm", "other")); err != nil {
 		t.Errorf("whole item must be left alone: %v", err)
+	}
+}
+
+func TestDesktopSettingsPaths(t *testing.T) {
+	cases := []struct {
+		goos, home, xdg string
+		want            []string
+	}{
+		{"darwin", "/h", "/x", []string{"/h/Library/Application Support/dscan/settings.json"}},
+		{"linux", "/h", "", []string{"/h/.config/dscan/settings.json"}},
+		{"linux", "/h", "/x", []string{"/x/dscan/settings.json", "/h/.config/dscan/settings.json"}},
+		{"linux", "/h", "relative", []string{"/h/.config/dscan/settings.json"}},
+	}
+	for _, c := range cases {
+		got := desktopSettingsPaths(c.goos, c.home, c.xdg)
+		if strings.Join(got, "|") != strings.Join(c.want, "|") {
+			t.Errorf("desktopSettingsPaths(%q, %q, %q) = %v, want %v", c.goos, c.home, c.xdg, got, c.want)
+		}
+	}
+}
+
+// fixtureHome builds a temp HOME holding one SAFE cache (~/.npm), isolated from
+// the real config directory and Trash.
+func fixtureHome(t *testing.T) (home, blob string) {
+	t.Helper()
+	home = t.TempDir()
+	blob = filepath.Join(home, ".npm", "blob")
+	mkfile(t, blob, 4000)
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("DSCAN_NO_NOTIFY", "1")
+	t.Setenv("DSCAN_TRASH_DIR", t.TempDir())
+	return home, blob
+}
+
+// writeDesktopSettings puts body where the desktop app would keep it.
+func writeDesktopSettings(t *testing.T, home, body string) {
+	t.Helper()
+	p := desktopSettingsPaths(runtime.GOOS, home, "")[0]
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(body), 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func excluding(home string) string {
+	return `{"excludes":["` + filepath.Join(home, ".npm") + `"]}`
+}
+
+func TestRunYes(t *testing.T) {
+	const bad = `{"excludes":`
+	cases := []struct {
+		name    string
+		setup   func(t *testing.T, home string) (path string, given, ignore bool)
+		wantErr bool
+		cleaned bool
+	}{
+		{"no settings file", func(*testing.T, string) (string, bool, bool) { return "", false, false }, false, true},
+		{"default file excludes", func(t *testing.T, home string) (string, bool, bool) {
+			writeDesktopSettings(t, home, excluding(home))
+			return "", false, false
+		}, false, false},
+		{"--settings excludes", func(t *testing.T, home string) (string, bool, bool) {
+			return writeSettings(t, excluding(home)), true, false
+		}, false, false},
+		{"malformed default file", func(t *testing.T, home string) (string, bool, bool) {
+			writeDesktopSettings(t, home, bad)
+			return "", false, false
+		}, true, false},
+		{"unreadable default file", func(t *testing.T, home string) (string, bool, bool) {
+			if err := os.MkdirAll(desktopSettingsPaths(runtime.GOOS, home, "")[0], 0o755); err != nil {
+				t.Fatal(err)
+			}
+			return "", false, false
+		}, true, false},
+		{"dangling default file", func(t *testing.T, home string) (string, bool, bool) {
+			p := desktopSettingsPaths(runtime.GOOS, home, "")[0]
+			if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink(filepath.Join(home, "gone"), p); err != nil {
+				t.Fatal(err)
+			}
+			return "", false, false
+		}, true, false},
+		{"malformed --settings", func(t *testing.T, _ string) (string, bool, bool) {
+			return writeSettings(t, bad), true, false
+		}, true, false},
+		{"--settings file missing", func(t *testing.T, home string) (string, bool, bool) {
+			return filepath.Join(home, "typo.json"), true, false
+		}, true, false},
+		{"--settings without value", func(*testing.T, string) (string, bool, bool) { return "", true, false }, true, false},
+		{"--settings with --no-settings", func(t *testing.T, home string) (string, bool, bool) {
+			return writeSettings(t, excluding(home)), true, true
+		}, true, false},
+		{"--no-settings ignores default file", func(t *testing.T, home string) (string, bool, bool) {
+			writeDesktopSettings(t, home, excluding(home))
+			return "", false, true
+		}, false, true},
+		{"--no-settings ignores malformed file", func(t *testing.T, home string) (string, bool, bool) {
+			writeDesktopSettings(t, home, bad)
+			return "", false, true
+		}, false, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			home, blob := fixtureHome(t)
+			path, given, ignore := c.setup(t, home)
+
+			err := runYes(home, false, false, path, given, ignore)
+
+			if (err != nil) != c.wantErr {
+				t.Errorf("err = %v, wantErr %v", err, c.wantErr)
+			}
+			_, statErr := os.Stat(blob)
+			if cleaned := os.IsNotExist(statErr); cleaned != c.cleaned {
+				t.Errorf("cleaned = %v, want %v", cleaned, c.cleaned)
+			}
+		})
+	}
+}
+
+func TestRunNotifyDefaultSettings(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		settings func(home string) string
+		ignore   bool
+		cleaned  bool
+	}{
+		{"default file excludes", excluding, false, false},
+		{"malformed default file", func(string) string { return `{"excludes":` }, false, false},
+		{"--no-settings", excluding, true, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			home, blob := fixtureHome(t)
+			writeDesktopSettings(t, home, c.settings(home))
+
+			runNotify(true, "", false, c.ignore)
+
+			_, err := os.Stat(blob)
+			if cleaned := os.IsNotExist(err); cleaned != c.cleaned {
+				t.Errorf("cleaned = %v, want %v", cleaned, c.cleaned)
+			}
+		})
+	}
+}
+
+func TestProgramShowsWarning(t *testing.T) {
+	m := newProgram(nil)
+	m.warning = "excluded folders unknown"
+	if !strings.Contains(m.View(), m.warning) {
+		t.Error("list view must show the settings warning")
+	}
+	m.stage = stageConfirm
+	if !strings.Contains(m.View(), m.warning) {
+		t.Error("confirm view must show the settings warning")
 	}
 }

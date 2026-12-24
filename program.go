@@ -22,6 +22,7 @@ type programModel struct {
 	cursor    int
 	stage     stage
 	confirmed bool
+	warning   string // shown on every screen, e.g. unreadable settings
 }
 
 func newProgram(items []rules.Item) *programModel {
@@ -69,8 +70,14 @@ func (m *programModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 }
 
 func (m *programModel) View() string {
+	// The warning goes last: Bubble Tea drops the top lines of a view taller
+	// than the terminal.
+	var footer string
+	if m.warning != "" {
+		footer = "\n" + m.warning + "\n"
+	}
 	if m.stage == stageConfirm {
-		return m.confirmView()
+		return m.confirmView() + footer
 	}
 	out := fmt.Sprintf("dscan — space to toggle, enter to review, q to quit\nSELECTED: %s\n\n", humized(m.model.SelectedBytes()))
 	for i, it := range m.model.Items() {
@@ -87,7 +94,7 @@ func (m *programModel) View() string {
 		}
 		out += fmt.Sprintf("%s%s %-32s %10s  %s\n", cursor, check, it.Label, humized(it.Bytes), it.Tier)
 	}
-	return out
+	return out + footer
 }
 
 // confirmView summarizes what will happen before any deletion.

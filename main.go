@@ -7,6 +7,7 @@ import (
 	"flag"
 	"fmt"
 	"os"
+	"path/filepath"
 	"runtime"
 	"strings"
 
@@ -24,7 +25,10 @@ var (
 	flagDryRun  = flag.Bool("dry-run", false, "preview actions without deleting")
 	flagYes     = flag.Bool("yes", false, "non-interactive: clean all SAFE items (caches/build) without the TUI; skips REVIEW/KEEP and tool-commands")
 	flagVersion = flag.Bool("version", false, "print version and exit")
-	version     = "0.9.0"
+	// flagSettings and flagNoSettings choose the excluded folders.
+	flagSettings   = flag.String("settings", "", "`path` to a desktop app settings.json whose excluded folders are never scanned or cleaned (default: the desktop app's own file, if present)")
+	flagNoSettings = flag.Bool("no-settings", false, "ignore the desktop app's settings file and its excluded folders")
+	version        = "0.9.0"
 )
 
 // isServeMode reports whether dscan was invoked as `dscan serve` (the headless
@@ -84,18 +88,72 @@ func loadExcludes(path string) ([]string, error) {
 	return s.Excludes, nil
 }
 
+// desktopSettingsPaths lists where the desktop app (Electron userData) may keep
+// settings.json, most specific first. Linux also tries ~/.config when
+// XDG_CONFIG_HOME is set: the app may have been launched without it.
+func desktopSettingsPaths(goos, home, xdgConfigHome string) []string {
+	if goos == "darwin" {
+		return []string{filepath.Join(home, "Library", "Application Support", "dscan", "settings.json")}
+	}
+	paths := []string{filepath.Join(home, ".config", "dscan", "settings.json")}
+	if filepath.IsAbs(xdgConfigHome) {
+		paths = append([]string{filepath.Join(xdgConfigHome, "dscan", "settings.json")}, paths...)
+	}
+	return paths
+}
+
+// cliExcludes resolves the excluded folders from --settings, --no-settings or
+// the desktop app's default file. An error means they are unknown, and the
+// caller must not clean unattended.
+func cliExcludes(home, path string, given, ignore bool) ([]string, error) {
+	switch {
+	case given && ignore:
+		return nil, errors.New("--settings and --no-settings are mutually exclusive")
+	case ignore:
+		return nil, nil
+	case given:
+		if path == "" || strings.HasPrefix(path, "--") {
+			return nil, errors.New("--settings needs a path")
+		}
+		// A file named on the command line must exist: a typo would otherwise
+		// silently drop every exclude.
+		if _, err := os.Stat(path); err != nil {
+			return nil, err
+		}
+		return loadExcludes(path)
+	}
+	if home == "" {
+		return nil, errors.New("home directory unknown")
+	}
+	for _, p := range desktopSettingsPaths(runtime.GOOS, home, os.Getenv("XDG_CONFIG_HOME")) {
+		if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		// Present but unreachable (dangling link, no permission) is not "absent".
+		if _, err := os.Stat(p); err != nil {
+			return nil, err
+		}
+		return loadExcludes(p)
+	}
+	return nil, nil
+}
+
 // notifyPlan decides what a scheduled run scans around and whether it may
-// auto-clean. Without --settings it is the plain CLI behaviour. If --settings
-// was given but the file cannot be used, the excludes are unknown, so it fails
-// safe: scan with none and never auto-clean.
-func notifyPlan(settingsPath string, settingsGiven, autoClean bool) (excludes []string, clean bool) {
-	if !settingsGiven {
-		return nil, autoClean
+// auto-clean. Without --settings it uses the desktop app's default file. If the
+// settings cannot be used, the excludes are unknown, so it fails safe: scan
+// with none and never auto-clean.
+func notifyPlan(settingsPath string, settingsGiven, noSettings, autoClean bool) (excludes []string, clean bool) {
+	var ex []string
+	var err error
+	switch {
+	case !settingsGiven || noSettings:
+		home, _ := os.UserHomeDir()
+		ex, err = cliExcludes(home, settingsPath, settingsGiven, noSettings)
+	case settingsPath == "":
+		err = errors.New("--settings needs a path")
+	default:
+		ex, err = loadExcludes(settingsPath)
 	}
-	if settingsPath == "" {
-		return nil, false
-	}
-	ex, err := loadExcludes(settingsPath)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "dscan notify: cannot read settings, skipping auto-clean:", err)
 		return nil, false
@@ -105,10 +163,10 @@ func notifyPlan(settingsPath string, settingsGiven, autoClean bool) (excludes []
 
 // runNotify scans caches, optionally cleans the SAFE selection, and posts a
 // desktop notification. Used by the scheduled background job (`dscan notify`).
-func runNotify(autoClean bool, settingsPath string, settingsGiven bool) {
+func runNotify(autoClean bool, settingsPath string, settingsGiven, noSettings bool) {
 	home, _ := os.UserHomeDir()
 	requested := autoClean
-	excludes, autoClean := notifyPlan(settingsPath, settingsGiven, autoClean)
+	excludes, autoClean := notifyPlan(settingsPath, settingsGiven, noSettings, autoClean)
 	skipped := requested && !autoClean
 	items := engine.ScanAll(runtime.GOOS, home, false, nil, nil, excludes)
 	var reclaimable int64
@@ -147,6 +205,18 @@ func notifyMessage(reclaimable int64, cleaned bool, freed int64, skipped bool) s
 	return humized(reclaimable) + " can be freed."
 }
 
+// runYes is the non-interactive mode: clean the regenerable SAFE items. It
+// refuses to scan or clean when the excluded folders are unknown.
+func runYes(home string, system, dryRun bool, settingsPath string, settingsGiven, noSettings bool) error {
+	excludes, err := cliExcludes(home, settingsPath, settingsGiven, noSettings)
+	if err != nil {
+		return fmt.Errorf("excluded folders unknown, refusing to clean (fix the settings file or pass --no-settings): %w", err)
+	}
+	items := engine.ScanAll(runtime.GOOS, home, system, nil, nil, excludes)
+	report(clean.Run(engine.AutoSafeSelection(items), clean.Options{DryRun: dryRun}), dryRun)
+	return nil
+}
+
 func main() {
 	if isServeMode(os.Args) {
 		home, _ := os.UserHomeDir()
@@ -159,7 +229,7 @@ func main() {
 
 	if isNotifyMode(os.Args) {
 		settings, given := flagValue(os.Args, "--settings")
-		runNotify(hasFlag(os.Args, "--clean"), settings, given)
+		runNotify(hasFlag(os.Args, "--clean"), settings, given, hasFlag(os.Args, "--no-settings"))
 		return
 	}
 
@@ -169,17 +239,35 @@ func main() {
 		return
 	}
 	home, _ := os.UserHomeDir()
-	items := engine.ScanAll(runtime.GOOS, home, *flagSystem, nil, nil, nil)
+	settingsGiven := false
+	flag.Visit(func(f *flag.Flag) { settingsGiven = settingsGiven || f.Name == "settings" })
 
 	// Non-interactive mode: clean the regenerable SAFE items and exit. Useful
 	// for scripts/CI and any context without a TTY.
 	if *flagYes {
-		res := clean.Run(engine.AutoSafeSelection(items), clean.Options{DryRun: *flagDryRun})
-		report(res, *flagDryRun)
+		// Parsing stops at the first stray argument, so a later --settings
+		// would be silently ignored.
+		if flag.NArg() > 0 {
+			fmt.Fprintf(os.Stderr, "dscan: unexpected argument %q, refusing to clean\n", flag.Arg(0))
+			os.Exit(2)
+		}
+		if err := runYes(home, *flagSystem, *flagDryRun, *flagSettings, settingsGiven, *flagNoSettings); err != nil {
+			fmt.Fprintln(os.Stderr, "dscan:", err)
+			os.Exit(1)
+		}
 		return
 	}
 
+	excludes, err := cliExcludes(home, *flagSettings, settingsGiven, *flagNoSettings)
+	var warning string
+	if err != nil {
+		warning = "WARNING: excluded folders unknown, protected folders may be listed: " + err.Error()
+		fmt.Fprintln(os.Stderr, "dscan:", warning)
+	}
+	items := engine.ScanAll(runtime.GOOS, home, *flagSystem, nil, nil, excludes)
+
 	m := newProgram(items)
+	m.warning = warning
 	prog := tea.NewProgram(m)
 	final, err := prog.Run()
 	if err != nil {
