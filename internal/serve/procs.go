@@ -3,6 +3,7 @@ package serve
 import (
 	"bufio"
 	"context"
+	"fmt"
 	"io"
 	"os"
 	"os/exec"
@@ -22,7 +23,8 @@ type lsofTarget struct {
 
 // lockersOf lists the current user's processes that have a working directory or
 // an open file under any planned artifact. It is read-only. unavailable is true
-// when lsof could not be started or listed no process at all. The exit code is ignored: lsof exits 1 on
+// when lsof could not be started, listed no process at all, or a path has a
+// name it cannot be matched by. The exit code is ignored: lsof exits 1 on
 // permission warnings and when nothing matched, but its output is still valid.
 func lockersOf(ctx context.Context, items []planItem) ([]procInfo, bool) {
 	return lockersExcluding(ctx, items, os.Getpid(), os.Getppid())
@@ -34,12 +36,15 @@ func lockersOf(ctx context.Context, items []planItem) ([]procInfo, bool) {
 // that the user's shell and the programs started from it are reported.
 func lockersExcluding(ctx context.Context, items []planItem, self, parent int) ([]procInfo, bool) {
 	targets := make([]lsofTarget, 0, len(items))
+	unsure := false // a name lsof may print in a way that cannot be matched
 	for _, it := range items {
 		p := it.Path
 		if r, err := filepath.EvalSymlinks(p); err == nil {
 			p = r
 		}
-		targets = append(targets, lsofTarget{ID: it.ID, Path: filepath.Clean(p)})
+		name, sure := lsofName(filepath.Clean(p))
+		unsure = unsure || !sure
+		targets = append(targets, lsofTarget{ID: it.ID, Path: name})
 	}
 	if len(targets) == 0 {
 		return nil, false
@@ -49,8 +54,9 @@ func lockersExcluding(ctx context.Context, items []planItem, self, parent int) (
 	// -u only this user's processes (cheaper, and others cannot be touched anyway).
 	cmd := exec.CommandContext(ctx, "lsof", "-w", "-n", "-P", "-b", "-u", strconv.Itoa(os.Getuid()), "-F", "pcRfn")
 	cmd.WaitDelay = 500 * time.Millisecond // a killed lsof must not hold the pipe open
-	// In the C locale (cron) lsof escapes non-ASCII names, which then match nothing.
-	cmd.Env = append(os.Environ(), "LC_ALL=en_US.UTF-8")
+	// How lsof prints a name depends on the locale, and not every system has the
+	// same ones: C is everywhere, and lsofName knows what it prints there.
+	cmd.Env = append(os.Environ(), "LC_ALL=C")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, true
@@ -64,7 +70,41 @@ func lockersExcluding(ctx context.Context, items []planItem, self, parent int) (
 	first, _ := out.Peek(1)
 	procs := parseLsof(out, targets, self, parent)
 	_ = cmd.Wait()
-	return procs, ctx.Err() == nil && string(first) != "p" // a timeout is its own report
+	return procs, unsure || ctx.Err() == nil && string(first) != "p" // a timeout is its own report
+}
+
+// lsofName renders a path as `lsof -F` prints it in the C locale: bytes above
+// ASCII and DEL as \xNN, backslash doubled, \b \t \n \f \r by letter and other
+// control bytes as ^X. sure is false for 0xff, which lsof prints differently
+// and which could not be observed.
+func lsofName(path string) (name string, sure bool) {
+	var b strings.Builder
+	sure = true
+	for i := 0; i < len(path); i++ {
+		switch c := path[i]; {
+		case c == '\\':
+			b.WriteString(`\\`)
+		case c == '\b':
+			b.WriteString(`\b`)
+		case c == '\t':
+			b.WriteString(`\t`)
+		case c == '\n':
+			b.WriteString(`\n`)
+		case c == '\f':
+			b.WriteString(`\f`)
+		case c == '\r':
+			b.WriteString(`\r`)
+		case c < 0x20:
+			b.WriteByte('^')
+			b.WriteByte(c + 0x40)
+		case c >= 0x7f:
+			sure = sure && c != 0xff
+			fmt.Fprintf(&b, `\x%02x`, c)
+		default:
+			b.WriteByte(c)
+		}
+	}
+	return b.String(), sure
 }
 
 // parseLsof reads `lsof -F pcRfn` output: `p` starts a process, `R` is its

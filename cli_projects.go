@@ -103,7 +103,7 @@ func (e *cliEnv) runProjects(args []string) int {
 	res := e.scanProjects(root, excludes, kinds, minAge)
 	res.warning = warning
 	if mode.yes {
-		res.guard = e.yesGuard(minAge)
+		res.guard = e.yesGuard(root, minAge)
 	}
 	return e.finish(res, mode)
 }

@@ -24,7 +24,7 @@ type ProcUse = procInfo
 type Risks struct {
 	Git              []GitStatus // projects inside a git repository only
 	Procs            []ProcUse
-	ProcsUnavailable bool // lsof could not be started
+	ProcsUnavailable bool // lsof did not start or produced no usable result
 	TimedOut         bool // ctx expired; Procs may be incomplete
 }
 

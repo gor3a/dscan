@@ -88,9 +88,9 @@ func (e *cliEnv) allHomes() []string {
 }
 
 // toolInstall reports an artifact that belongs to an installed program: inside
-// an app bundle, or under a dot folder or Library of a home folder.
+// an app bundle, or under a dot folder or Library of a home folder. path is
+// below a canonicalRoot, so it holds no symlink.
 func toolInstall(path string, homes []string) bool {
-	path = resolved(path)
 	for _, p := range strings.Split(path, string(filepath.Separator)) {
 		if strings.HasSuffix(strings.ToLower(p), ".app") {
 			return true
@@ -102,6 +102,24 @@ func toolInstall(path string, homes []string) bool {
 			if first != "." && strings.HasPrefix(first, ".") || strings.EqualFold(first, "Library") {
 				return true
 			}
+		}
+	}
+	return false
+}
+
+// shippedByDependency reports a path below a dependency folder or a packaged
+// app's sources: a package.json there belongs to what was installed, and a
+// rebuild of the project does not bring its dist or build folder back.
+func shippedByDependency(rel string) bool {
+	parts := strings.Split(rel, string(filepath.Separator))
+	for i, p := range parts {
+		for _, d := range []string{"vendor", "site-packages", "bower_components", "Pods", "Carthage"} {
+			if strings.EqualFold(p, d) {
+				return true
+			}
+		}
+		if i > 0 && strings.EqualFold(parts[i-1], "resources") && strings.EqualFold(p, "app") {
+			return true
 		}
 	}
 	return false
@@ -147,7 +165,7 @@ func recentlyChanged(ctx context.Context, project string, cutoff time.Time) stri
 			if path != project && (d.Name() == ".git" || artifactDir(path)) {
 				return fs.SkipDir
 			}
-		case d.Type().IsRegular():
+		case d.Type().IsRegular() && !fileManagerNoise(d.Name()):
 			info, err := d.Info()
 			if err != nil {
 				return err
@@ -165,6 +183,12 @@ func recentlyChanged(ctx context.Context, project string, cutoff time.Time) stri
 	return why
 }
 
+// fileManagerNoise reports files a file manager writes when a folder is only
+// looked at.
+func fileManagerNoise(name string) bool {
+	return slices.ContainsFunc([]string{".DS_Store", "Thumbs.db", "desktop.ini"}, func(n string) bool { return strings.EqualFold(n, name) })
+}
+
 // artifactDir mirrors the scan's rule for which folders are build output.
 func artifactDir(path string) bool {
 	name := filepath.Base(path)
@@ -177,12 +201,81 @@ func artifactDir(path string) bool {
 	return slices.Contains(projectKinds, name)
 }
 
+// gitFinder looks for a usable git, once.
+type gitFinder struct {
+	goos     string
+	lookPath func(string) (string, error)
+	tools    func(context.Context) error // are the Command Line Tools installed
+	done     bool
+	path     string
+}
+
+func newGitFinder() *gitFinder {
+	return &gitFinder{goos: runtime.GOOS, lookPath: exec.LookPath, tools: func(ctx context.Context) error {
+		return exec.CommandContext(ctx, "xcode-select", "-p").Run()
+	}}
+}
+
+// find returns git's path, or "" when it cannot be used.
+func (g *gitFinder) find(ctx context.Context) string {
+	if g.done {
+		return g.path
+	}
+	g.done = true
+	path, err := g.lookPath("git")
+	// The macOS stub opens an installer when the Command Line Tools are missing.
+	if err != nil || g.goos == "darwin" && path == "/usr/bin/git" && g.tools(ctx) != nil {
+		return ""
+	}
+	g.path = path
+	return path
+}
+
+// nestedRepo reports a repository one level inside dir, or under a package
+// scope (@org/name). A linked folder is not looked into: deleting the link
+// leaves its repository alone.
+func nestedRepo(dir string) (bool, error) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return false, err
+	}
+	for _, d := range entries {
+		if !d.IsDir() {
+			continue
+		}
+		sub := filepath.Join(dir, d.Name())
+		if _, err := os.Lstat(filepath.Join(sub, ".git")); err == nil {
+			return true, nil
+		}
+		if !strings.HasPrefix(d.Name(), "@") {
+			continue
+		}
+		scoped, err := os.ReadDir(sub)
+		if err != nil {
+			return false, err
+		}
+		for _, p := range scoped {
+			if p.IsDir() {
+				if _, err := os.Lstat(filepath.Join(sub, p.Name(), ".git")); err == nil {
+					return true, nil
+				}
+			}
+		}
+	}
+	return false, nil
+}
+
 // trackedArtifact returns why an artifact may hold work only git knows about,
 // or "": it is a repository itself, the surrounding one tracks files in it, or
 // that cannot be checked.
-func trackedArtifact(ctx context.Context, path string) string {
+func trackedArtifact(ctx context.Context, finder *gitFinder, path string) string {
 	if _, err := os.Lstat(filepath.Join(path, ".git")); !errors.Is(err, os.ErrNotExist) {
 		return "it holds its own git repository"
+	}
+	if nested, err := nestedRepo(path); err != nil {
+		return "it could not be searched for git repositories"
+	} else if nested {
+		return "it holds another git repository"
 	}
 	parent := filepath.Dir(path)
 	for d := parent; ; d = filepath.Dir(d) {
@@ -194,16 +287,12 @@ func trackedArtifact(ctx context.Context, path string) string {
 		}
 	}
 	const unchecked = "git could not be checked"
-	git, err := exec.LookPath("git")
-	if err != nil {
-		return unchecked
-	}
-	// The macOS stub opens an installer when the Command Line Tools are missing.
-	if runtime.GOOS == "darwin" && git == "/usr/bin/git" && exec.CommandContext(ctx, "xcode-select", "-p").Run() != nil {
-		return unchecked
-	}
 	ctx, cancel := context.WithTimeout(ctx, riskBudget)
 	defer cancel()
+	git := finder.find(ctx)
+	if git == "" {
+		return unchecked
+	}
 	cmd := exec.CommandContext(ctx, git, "-c", "core.fsmonitor=false", "--icase-pathspecs", // the index may spell the name in another case
 		"-C", parent, "ls-files", "--", filepath.Base(path))
 	// An exported GIT_DIR or GIT_INDEX_FILE would answer for another repository.
@@ -222,12 +311,16 @@ func trackedArtifact(ctx context.Context, path string) string {
 
 // yesGuard says why --yes must leave a project artifact alone: the JSON reason
 // and the words for stderr, or "", "". minAge is --older-than.
-func (e *cliEnv) yesGuard(minAge time.Duration) func(row) (string, string) {
+func (e *cliEnv) yesGuard(root string, minAge time.Duration) func(row) (string, string) {
 	homes := e.allHomes()
 	recent := map[string]string{} // by project
+	git := newGitFinder()
 	return func(r row) (string, string) {
 		if toolInstall(r.item.Path, homes) {
-			return "not-a-project", "it belongs to an installed program, not to a project of yours"
+			return "not-a-project", "it is under a dot folder, Library or an app bundle, which --yes leaves alone; clean it from the checklist (dscan projects <folder>)"
+		}
+		if rel, err := filepath.Rel(root, r.item.Path); err != nil || shippedByDependency(rel) {
+			return "not-a-project", "it is inside a dependency or a packaged app, which a rebuild does not restore"
 		}
 		if !hasMarker(r.dto.Kind, r.item.Path) {
 			return "not-a-project", "no project file beside it that could rebuild it"
@@ -242,7 +335,7 @@ func (e *cliEnv) yesGuard(minAge time.Duration) func(row) (string, string) {
 				return "recent", why
 			}
 		}
-		if why := trackedArtifact(context.Background(), r.item.Path); why != "" {
+		if why := trackedArtifact(context.Background(), git, r.item.Path); why != "" {
 			return "tracked", why
 		}
 		return "", ""

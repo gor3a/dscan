@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"slices"
 	"time"
 
 	"github.com/gor3a/disk-scan/internal/clean"
@@ -211,6 +212,7 @@ func (e *cliEnv) writeJSON(s scanResult, cr *cleanReport) int {
 func (e *cliEnv) autoClean(s scanResult, m modeFlags) (cleanRun, int) {
 	cr := &cleanReport{DryRun: m.dryRun, Cleaned: []string{}, Skipped: []skipped{}, Errors: []cleanError{}}
 	var sel []row
+	var held []rules.Item // left by a guard or in use: counted as skipped
 	for _, r := range s.rows {
 		if reason := autoSkipReason(r.item); reason != "" {
 			cr.Skipped = append(cr.Skipped, skipped{ID: r.dto.ID, Reason: reason})
@@ -219,6 +221,7 @@ func (e *cliEnv) autoClean(s scanResult, m modeFlags) (cleanRun, int) {
 		if s.guard != nil {
 			if reason, why := s.guard(r); reason != "" {
 				cr.Skipped = append(cr.Skipped, skipped{ID: r.dto.ID, Reason: reason})
+				held = append(held, r.item)
 				fmt.Fprintln(e.stderr, printable(fmt.Sprintf("dscan: skipped %s: %s", r.item.Path, why)))
 				continue
 			}
@@ -240,6 +243,7 @@ func (e *cliEnv) autoClean(s scanResult, m modeFlags) (cleanRun, int) {
 			labelOf[r.dto.ID] = r.item.Path
 			if inUse[r.dto.ID] {
 				cr.Skipped = append(cr.Skipped, skipped{ID: r.dto.ID, Reason: "in-use"})
+				held = append(held, r.item)
 				continue
 			}
 			kept = append(kept, r)
@@ -274,7 +278,9 @@ func (e *cliEnv) autoClean(s scanResult, m modeFlags) (cleanRun, int) {
 	if m.json {
 		return ran, e.writeJSON(s, cr)
 	}
-	printSummary(e.stdout, e.stderr, res, m.dryRun)
+	summary := res
+	summary.Skipped = append(slices.Clip(summary.Skipped), held...)
+	printSummary(e.stdout, e.stderr, summary, m.dryRun)
 	if s.yesNote != "" {
 		fmt.Fprintln(e.stdout, s.yesNote)
 	}

@@ -254,7 +254,7 @@ func TestTrackedArtifactTimeout(t *testing.T) {
 	repo := trackedTree(t, c.home)
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if got := trackedArtifact(ctx, filepath.Join(repo, "node_modules")); !strings.Contains(got, "could not be checked") {
+	if got := trackedArtifact(ctx, newGitFinder(), filepath.Join(repo, "node_modules")); !strings.Contains(got, "could not be checked") {
 		t.Errorf("reason = %q", got)
 	}
 }
@@ -438,5 +438,165 @@ func TestProjectsUnreadableFolder(t *testing.T) {
 		if code := c.run(args); code != exitError || c.out.Len() != 0 || scans != 0 {
 			t.Errorf("%q: code=%d stdout=%q scans=%d", args, code, c.out.String(), scans)
 		}
+	}
+}
+
+// A rebuild of the project does not bring back what a dependency or a packaged
+// app shipped.
+func TestProjectsYesLeavesDependencies(t *testing.T) {
+	c := newTestCLI(t)
+	w := filepath.Join(c.home, "w")
+	var shipped []string
+	for _, p := range []string{
+		"php/vendor/acme/lib/dist", "py/site-packages/pkg/dist", "bw/bower_components/x/dist",
+		"ios/Pods/x/build", "ios2/Carthage/x/build", "el/resources/app/out", "el2/Resources/App/dist",
+		"case/Vendor/x/dist",
+	} {
+		dir := filepath.Join(w, filepath.FromSlash(p))
+		mkfile(t, filepath.Join(filepath.Dir(dir), "package.json"), 2)
+		mkfile(t, filepath.Join(dir, "f"), 5)
+		shipped = append(shipped, p)
+	}
+	own := project(t, filepath.Join(w, "resources", "mine")) // not the pair resources/app
+
+	cr := yesJSON(t, c, w)
+	for _, p := range shipped {
+		wantSkipped(t, c, cr, filepath.Join(w, filepath.FromSlash(p)), p, "not-a-project")
+	}
+	if exists(own) {
+		t.Error("an ordinary project should be cleaned")
+	}
+	// naming the folder inside the dependencies is the user's choice
+	if cr := yesJSON(t, c, filepath.Join(w, "php", "vendor", "acme")); len(cr.Cleaned) != 1 {
+		t.Errorf("only the path below the scanned folder counts: %+v", cr)
+	}
+}
+
+func TestProjectsSkipWordsAndSummaryCount(t *testing.T) {
+	c := newTestCLI(t)
+	w := filepath.Join(c.home, "w")
+	project(t, filepath.Join(w, ".hidden", "p"))
+	project(t, filepath.Join(w, "busy"))
+	project(t, filepath.Join(w, "free"))
+	mkfile(t, filepath.Join(w, ".dot", "node_modules", "f"), 1)
+	// the root is w, so only a dot folder of the home itself would count
+	hidden := project(t, filepath.Join(c.home, ".tool", "p"))
+	c.risks = func(_ context.Context, arts []serve.PlanArtifact) serve.Risks {
+		var r serve.Risks
+		for _, a := range arts {
+			if strings.Contains(a.Path, "busy") {
+				r.Procs = append(r.Procs, serve.ProcUse{PID: 7, Name: "node", FD: "cwd", ItemID: a.ID})
+			}
+		}
+		return r
+	}
+	if code := c.run([]string{"projects", w, "--yes"}); code != exitOK {
+		t.Fatalf("code=%d", code)
+	}
+	// .dot has no package.json (guard), busy is in use
+	if want := "Freed 20B across 2 items (2 skipped)."; !strings.Contains(c.out.String(), want) {
+		t.Errorf("stdout lacks %q:\n%s", want, c.out.String())
+	}
+	c.errOut.Reset()
+	if code := c.run([]string{"projects", filepath.Join(c.home, ".tool"), "--yes"}); code != exitOK || !exists(hidden) {
+		t.Fatalf("code=%d", code)
+	}
+	if want := "it is under a dot folder, Library or an app bundle, which --yes leaves alone; clean it from the checklist (dscan projects <folder>)"; !strings.Contains(c.errOut.String(), want) {
+		t.Errorf("stderr = %q", c.errOut.String())
+	}
+}
+
+// node_modules may hold a clone or a linked checkout one level down.
+func TestProjectsYesLeavesNestedRepositories(t *testing.T) {
+	c := newTestCLI(t)
+	w := filepath.Join(c.home, "w")
+	for name, inside := range map[string]string{"plain": "pkg/.git/HEAD", "scoped": "@org/pkg/.git"} {
+		project(t, filepath.Join(w, name))
+		mkfile(t, filepath.Join(w, name, "node_modules", filepath.FromSlash(inside)), 1)
+	}
+	// a linked checkout survives the deletion of the link
+	linked := project(t, filepath.Join(w, "linked"))
+	repo := filepath.Join(c.home, "lib")
+	mkfile(t, filepath.Join(repo, ".git", "HEAD"), 1)
+	if err := os.Symlink(repo, filepath.Join(linked, "lib")); err != nil {
+		t.Fatal(err)
+	}
+	cr := yesJSON(t, c, w)
+	for _, name := range []string{"plain", "scoped"} {
+		wantSkipped(t, c, cr, filepath.Join(w, name, "node_modules"), name+"/node_modules", "tracked")
+	}
+	if exists(linked) || !exists(filepath.Join(repo, ".git", "HEAD")) {
+		t.Errorf("the symlinked checkout should not protect node_modules: %+v", cr)
+	}
+}
+
+func TestProjectsOlderThanIgnoresFileManagerNoise(t *testing.T) {
+	c := newTestCLI(t)
+	w := filepath.Join(c.home, "w")
+	nm := project(t, filepath.Join(w, "p"))
+	var noise []string
+	for _, n := range []string{".DS_Store", "Thumbs.db", "desktop.ini"} {
+		f := filepath.Join(w, "p", "src", n)
+		mkfile(t, f, 1)
+		noise = append(noise, f)
+	}
+	ageTree(t, w)
+	for _, f := range noise {
+		if err := os.Chtimes(f, time.Now(), time.Now()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	yesJSON(t, c, w, "--older-than", "30d")
+	if exists(nm) {
+		t.Errorf("stderr = %q", c.errOut.String())
+	}
+}
+
+// The index can spell a folder in another case than the disk does.
+func TestProjectsYesTrackedInAnotherLetterCase(t *testing.T) {
+	c := newTestCLI(t)
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("git not installed")
+	}
+	repo := filepath.Join(c.home, "w", "repo")
+	mkfile(t, filepath.Join(repo, "package.json"), 2)
+	mkfile(t, filepath.Join(repo, "Dist", "o.js"), 3)
+	if !exists(filepath.Join(repo, "dist")) {
+		t.Skip("the temp volume is case-sensitive")
+	}
+	git(t, repo, "init", "-q")
+	git(t, repo, "add", "Dist/o.js", "package.json")
+	git(t, repo, "commit", "-qm", "x")
+	if err := os.Rename(filepath.Join(repo, "Dist"), filepath.Join(repo, "dist")); err != nil {
+		t.Fatal(err)
+	}
+	cr := yesJSON(t, c, filepath.Dir(repo))
+	wantSkipped(t, c, cr, filepath.Join(repo, "dist", "o.js"), "repo/dist", "tracked")
+}
+
+// The macOS stub of git is asked about the Command Line Tools once, under the
+// caller's deadline.
+func TestGitFinderAsksOnce(t *testing.T) {
+	asked := 0
+	g := &gitFinder{
+		goos:     "darwin",
+		lookPath: func(string) (string, error) { return "/usr/bin/git", nil },
+		tools: func(ctx context.Context) error {
+			asked++
+			if _, ok := ctx.Deadline(); !ok {
+				t.Error("no deadline")
+			}
+			return nil
+		},
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	for range 3 {
+		if got := g.find(ctx); got != "/usr/bin/git" {
+			t.Errorf("find = %q", got)
+		}
+	}
+	if asked != 1 {
+		t.Errorf("asked %d times", asked)
 	}
 }
