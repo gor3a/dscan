@@ -12,7 +12,7 @@ and a terminal TUI, sharing one engine.
 `dscan` scans known cache/build/package locations plus the largest items in your
 home dir, groups them by category and safety tier, and lets you check off what to
 clean. Regenerable caches are hard-deleted; real user data is moved to the OS
-Trash; protected data (browser profiles, messaging apps, SSH keys) is never
+Trash; protected data (such as SSH keys and, on macOS, WhatsApp data) is never
 selectable.
 
 ![The dscan desktop app](assets/dscan-desktop.png)
@@ -86,10 +86,11 @@ In a terminal each scan command opens a checklist with nothing pre-selected.
 When input or output is piped or redirected, it prints a plain listing instead.
 
 Keys (checklist): `↑/↓` move · `space` toggle · `enter` review · `enter`/`y`
-confirm · `n`/`esc` back · `q` quit. The list scrolls to fit the window. A long
-name is shortened in the middle, and the one under the cursor is also shown
-below the list, up to three lines, when there is room. The confirm screen will
-not accept a clean if the window is too small to show what will be deleted.
+confirm · `q` quit. On the confirm screen `n`, `q` or `esc` goes back. The list
+scrolls to fit the window. A long name is shortened in the middle, and the one
+under the cursor is also shown below the list, up to three lines, when there is
+room. The confirm screen will not accept a clean if the window is too small to
+show what will be deleted.
 
 Flags for all three scans:
 
@@ -114,15 +115,17 @@ is an error with `--yes` and a warning otherwise. Excluded folders are
 recognised through symlinks and, on case-insensitive disks, in any letter case.
 They do not bind rows that run a tool command instead of deleting a path (such
 as `brew cleanup -s` or removing an iOS simulator runtime); `--yes` never runs
-those. `dscan history` shows what past scans recorded, so its grown-back list can
-include a folder you excluded afterwards.
+those. Without `--yes`, settings that cannot be read only produce a warning, and
+folders you excluded may then be listed and cleaned. `dscan history` shows what
+past scans recorded, so its grown-back list can include a folder you excluded
+afterwards.
 
 ### Projects
 
 ```
 dscan projects ~/work
 dscan projects ~/work --kind node_modules --older-than 30d
-dscan projects ~/work --yes --dry-run --json    # what --yes would delete and skip
+dscan projects ~/work --dry-run --yes    # what --yes would delete and skip
 ```
 
 It finds folders named `node_modules`, `.next`, `.nuxt`, `.svelte-kit`,
@@ -133,15 +136,20 @@ only the kinds you name.
 `--older-than` takes `30d`, `2w` or `36h` (`m` means minutes, and anything under
 `1h` is refused). Age is taken from the newest modification time among the items
 directly inside the folder that holds the artifact, not counting build output.
-With `--yes`, one source file changed within that time, at any depth, keeps the
-whole project, as does a check that cannot be completed. `.DS_Store`,
-`Thumbs.db` and `desktop.ini` do not count in that deeper check. It does not
-look inside `.git`, so commits alone may not count.
+
+With `--yes`, the artifact's whole project is also searched, at any depth: one
+file changed within that time, or a check that cannot be completed, keeps the
+project's artifacts. The project is the nearest folder with `.git`, else the
+nearest one with a manifest such as `package.json`, else the folder holding the
+artifact; the search goes no higher than the folder you name. So packages that
+each have a manifest, with no `.git` among them or above them up to that folder,
+are separate projects: an edit in one does not keep its sibling. `.DS_Store`,
+`Thumbs.db` and `desktop.ini` do not count in this search, and it does not look
+inside `.git`, so commits alone may not count.
 
 **`dscan projects FOLDER --yes` deletes build artifacts permanently; they do not
-go to the Trash. Run it with `--dry-run --yes` first.** Add `--json` to list
-what would be deleted (`clean.cleaned`) as well as what would be skipped
-(`clean.skipped`); the plain output names only some of the skips. It refuses to run when:
+go to the Trash. Run it with `--dry-run --yes` first.** That lists each artifact
+it would delete. It refuses to run when:
 
 - no folder is named;
 - the folder is your home folder or another user's, or contains one;
@@ -164,22 +172,31 @@ It skips artifacts that:
 - are in use: a running process of yours has its working directory or an open
   file inside the artifact. A server started from the project root may not count.
 
-Skipped artifacts are still listed, and you can clean them from the checklist
-(`dscan projects <folder>`). The summary line counts the ones held back as
+Skipped artifacts stay on disk; you can list them with `dscan projects <folder>`
+and clean them from its checklist. The summary line counts the ones held back as
 skipped.
+
+The checklist applies none of these checks, only your excluded folders: what you
+select there, including folders with git-tracked files or a repository inside, is
+deleted permanently. Its confirm screen warns about uncommitted git changes or a
+git status that could not be checked, programs using the files, a process check
+that could not run or finish, and excluded folders that are unknown.
 
 The process check uses `lsof`. If it is missing, fails or times out, `--yes`
 still cleans and says so. On a system without `lsof` installed (some minimal
-Linux systems), artifacts that are in use are therefore **not** protected. Uncommitted changes elsewhere in the project only
-produce a warning, printed after the clean.
+Linux systems), artifacts that are in use are therefore **not** protected.
+Uncommitted changes elsewhere in the project only produce a warning, printed
+after the clean.
 
 `--yes` does **not** protect:
 
-- files you made by hand inside `build`, `dist` or `out` and never added to git;
+- files you made or edited by hand inside any artifact and never added to git;
 - output tracked by Mercurial or Subversion;
 - a git repository deeper inside an artifact than described above;
 - an artifact used by a process whose working directory is the project root,
-  with nothing open inside the artifact.
+  with nothing open inside the artifact;
+- an artifact used by another user's process; under `sudo` that includes your
+  own processes.
 
 ### Toolchains
 
@@ -190,7 +207,9 @@ dscan toolchains --toolchain nvm    # names containing "nvm", any case (repeatab
 
 The newest version of each toolchain and any version in use are kept. Older ones
 are `REVIEW`: you choose them in the checklist. Versions on disk go to the Trash;
-iOS simulator runtimes are removed with `simctl`, which cannot be undone.
+iOS simulator runtimes are removed with `simctl`, which cannot be undone; this
+also runs `simctl delete unavailable`, which deletes every unavailable simulator
+device and its data.
 `dscan toolchains --yes` therefore cleans nothing. When it finds versions, it
 says:
 
@@ -225,18 +244,27 @@ same shape the desktop app uses, and `--yes` adds a `clean` object. Each entry i
 | `command` | would run a tool command |
 | `in-use` | a running process is using the artifact |
 | `tracked` | git tracks files in it, it is or holds a repository, or that could not be checked |
-| `not-a-project` | under a dot folder, `Library` or an app bundle, inside a dependency or packaged app, a control character in its path, or no project file beside it |
+| `not-a-project` | under a dot folder or `Library` directly in a home folder, inside an app bundle, a dependency or a packaged app, a control character in its path, or no project file beside it |
 | `recent` | the project changed within `--older-than`, or that could not be checked |
+
+On `projects`, `--yes` also adds `clean.warnings` when at least one artifact
+passed the other checks: `git` (`project`, `state`: `dirty`, `clean` or
+`unknown`), `procs` (`pid`, `name`, `fd`: `cwd` or `open`, `itemId`) and
+`procsStatus` (`ok`, `unavailable` or `timedOut`).
+
+Something the system refuses to delete (no permission, or in use) is reported as
+an error and not counted as freed, although part of it may be gone. This applies
+to `dscan --yes` and the checklist too.
 
 Exit codes:
 
 - `0`: success, including nothing to clean.
-- `1`: a clean action failed; the checklist could not start; the history could
-  not be cleared; a folder could not be read or resolved; or `--yes` was refused
-  because the excluded folders or your home folder are unknown, or an
-  `--exclude` path does not exist.
-- `2`: bad flags or arguments, including a folder that `--yes` refuses. Nothing
-  was scanned or cleaned.
+- `1`: a clean action failed, including a delete the system refused; the
+  checklist could not start; the history could not be cleared; a folder could not
+  be read or resolved; or `--yes` was refused because the excluded folders or your
+  home folder are unknown, or an `--exclude` path does not exist.
+- `2`: bad flags or arguments, such as `--settings` with `--no-settings`, or a
+  folder that `--yes` refuses. Nothing was scanned or cleaned.
 
 ## Install the CLI
 
@@ -262,7 +290,9 @@ go build -o ~/.local/bin/dscan .   # ensure ~/.local/bin is on your PATH
     with `.trashinfo` records) when `gio` is unavailable.
   - Trashing never overwrites an existing trashed item and works across
     filesystems (copy + remove fallback).
-- KEEP (browser/messaging/SSH) → shown but never selectable.
+- KEEP (SSH keys, keyrings, Postman and WhatsApp data, kept toolchain versions,
+  Xcode DerivedData while Xcode runs, folders holding one you excluded) → shown
+  but never selectable.
 - Rows removed by a tool command do not go to the Trash and are permanent:
   iOS simulator runtimes (REVIEW, via `simctl`) and cleanups such as
   `brew cleanup -s` (SAFE).
