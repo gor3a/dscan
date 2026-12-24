@@ -513,4 +513,118 @@ describe('App history', () => {
     expect(screen.getByText('4.0 GB')).toBeInTheDocument()
     expect(screen.getByText(/across 2 cleans/)).toBeInTheDocument()
   })
+
+  it('opens History from the footer and from the menu, and a tab leaves it', async () => {
+    render(<App />)
+    await act(async () => {})
+    expect(screen.getByRole('button', { name: 'History' })).toBeInTheDocument() // no cleans yet: plain link
+    act(() =>
+      emit({
+        event: 'history',
+        history: {
+          freed: 3 * 1024 ** 3,
+          trashed: 0,
+          cleans: 1,
+          months: [],
+          recent: [{ at: NOW, source: 'scheduled', tab: 'cleanup', freed: 3 * 1024 ** 3, trashed: 0, count: 14 }],
+          regrowth: { bytes: 0 },
+        },
+      }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: '3.0 GB freed all time · History' }))
+    expect(screen.getByRole('region', { name: 'History' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Free up/ })).not.toBeInTheDocument() // no hero bar here
+
+    fireEvent.click(screen.getByRole('button', { name: 'Projects' }))
+    expect(screen.queryByRole('region', { name: 'History' })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByLabelText('Menu'))
+    fireEvent.click(screen.getByText('History'))
+    expect(screen.getByRole('region', { name: 'History' })).toBeInTheDocument()
+
+    send.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear history…' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Clear history' }))
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0][0]).toEqual({ cmd: 'historyClear' })
+  })
+
+  const openHistory = () => fireEvent.click(screen.getByRole('button', { name: 'History' }))
+
+  it('owns no scan: Escape and Cmd+R send nothing and the Clean up scan keeps running', async () => {
+    render(<App />)
+    await act(async () => {}) // the mount scan of Clean up is in flight
+    openHistory()
+    expect(screen.queryByRole('button', { name: /Stop/ })).not.toBeInTheDocument() // button and scan line
+    expect(screen.queryByRole('button', { name: /Reload/ })).not.toBeInTheDocument()
+    expect(screen.queryByText(/Scanning/)).not.toBeInTheDocument()
+
+    send.mockClear()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.keyDown(window, { key: 'r', metaKey: true })
+    expect(send).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(window, { key: '1', metaKey: true })
+    expect(screen.queryByRole('region', { name: 'History' })).not.toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /Stop/ })).not.toHaveLength(0)
+  })
+
+  it('keeps the Clean up selection across a visit', async () => {
+    render(<App />)
+    await act(async () => {})
+    const row = (path: string): ItemDTO => ({
+      ...art(path, 1000),
+      id: path,
+      path,
+      label: path,
+      category: 'Caches',
+      source: 'catalog',
+      kind: undefined,
+      project: undefined,
+    })
+    act(() => {
+      emit({ event: 'item', tab: 'cleanup', item: row('/h/.npm') })
+      emit({ event: 'item', tab: 'cleanup', item: row('/h/.pip') })
+    })
+    fireEvent.click(screen.getByText('/h/.npm'))
+    openHistory()
+    fireEvent.click(screen.getByRole('button', { name: 'Clean up' }))
+    send.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: /Free up/ }))
+    expect(send.mock.calls[0][0].ids).toEqual(['/h/.pip'])
+  })
+
+  it('cancelling Clear history sends nothing, and excluded regrowth stays hidden', async () => {
+    window.dscan.getSettings = () =>
+      Promise.resolve({ staleDays: 30, excludes: ['/skip'] }) as ReturnType<typeof window.dscan.getSettings>
+    render(<App />)
+    await act(async () => {})
+    act(() =>
+      emit({
+        event: 'history',
+        history: {
+          freed: 1,
+          trashed: 0,
+          cleans: 1,
+          months: [],
+          regrowth: {
+            bytes: 2,
+            items: [
+              { path: '/h/.npm', label: 'npm cache', kind: 'cleanup', cleanedAt: NOW, cleanedBytes: 1, bytes: 1 },
+              { path: '/skip/a', label: 'skipped row', kind: 'cleanup', cleanedAt: NOW, cleanedBytes: 1, bytes: 1 },
+            ],
+          },
+        },
+      }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: /freed all time/ }))
+    expect(screen.getByText('npm cache')).toBeInTheDocument()
+    expect(screen.queryByText('skipped row')).not.toBeInTheDocument()
+
+    send.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear history…' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(send).not.toHaveBeenCalled()
+  })
 })

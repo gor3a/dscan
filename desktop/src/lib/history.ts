@@ -1,0 +1,66 @@
+import type { HistoryCleanItem, HistorySummary, RegrownItem } from './protocol'
+import { coversExcluded, isExcluded } from './exclude'
+import { humanBytes } from './format'
+
+// Regrowth below this is not worth a banner on the Clean up tab.
+export const REGROWTH_BANNER_MIN = 100 * 1024 * 1024
+
+// visibleRegrowth is the regrowth the user should see: rows inside or around an
+// excluded folder are dropped (the snapshot may be older than the exclude),
+// optionally limited to one kind, and re-summed.
+export function visibleRegrowth(
+  h: HistorySummary,
+  excludes: string[],
+  kind?: RegrownItem['kind'],
+): { bytes: number; items: RegrownItem[] } {
+  const items = (h.regrowth.items ?? []).filter(
+    (i) => !isExcluded(i.path, excludes) && !coversExcluded(i.path, excludes) && (!kind || i.kind === kind),
+  )
+  return { bytes: items.reduce((n, i) => n + i.bytes, 0), items }
+}
+
+export function sourceLabel(source: string): string {
+  return source === 'cli' ? 'Terminal' : source === 'scheduled' ? 'Scheduled' : 'App'
+}
+
+const TAB_LABEL: Record<string, string> = {
+  cleanup: 'Clean up',
+  projects: 'Projects',
+  toolchains: 'Toolchains',
+  map: 'Map',
+  apps: 'Apps',
+}
+
+export function tabLabel(tab: string): string {
+  return TAB_LABEL[tab] ?? 'Clean'
+}
+
+export function cleanAmount(c: { freed: number; trashed: number }): string {
+  if (c.freed > 0 && c.trashed > 0) return `${humanBytes(c.freed)} freed · ${humanBytes(c.trashed)} to Trash`
+  if (c.trashed > 0) return `${humanBytes(c.trashed)} to Trash`
+  if (c.freed > 0) return `${humanBytes(c.freed)} freed`
+  return 'nothing freed'
+}
+
+export function outcome(i: HistoryCleanItem): 'failed' | 'to Trash' | 'ran' | 'deleted' {
+  if (i.err) return 'failed'
+  if (i.method === 'trash') return 'to Trash'
+  if (i.method === 'command') return 'ran'
+  return 'deleted'
+}
+
+// day formats a unix-seconds timestamp as "Nov 3", adding the year when it is
+// not the current one.
+export function day(at: number, now: Date = new Date()): string {
+  const d = new Date(at * 1000)
+  return d.toLocaleDateString(
+    'en-US',
+    d.getFullYear() === now.getFullYear()
+      ? { month: 'short', day: 'numeric' }
+      : { month: 'short', day: 'numeric', year: 'numeric' },
+  )
+}
+
+export function monthName(start: number): string {
+  return new Date(start * 1000).toLocaleDateString('en-US', { month: 'short' })
+}

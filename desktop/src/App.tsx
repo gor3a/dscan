@@ -18,6 +18,7 @@ import { ProjectsView } from './components/ProjectsView'
 import { ToolchainsView } from './components/ToolchainsView'
 import { MapView } from './components/MapView'
 import { AppsView } from './components/AppsView'
+import { HistoryView } from './components/HistoryView'
 import { ScheduleView } from './components/schedule/ScheduleView'
 import { UpdateBanner } from './components/UpdateBanner'
 import { Modal } from './components/Modal'
@@ -181,12 +182,14 @@ export default function App() {
   }
 
   const showApps = platform === 'darwin' && s.apps.hostAppleSilicon
+  // Views with nothing to scan, select or clean: no rescan button, hero or scan line.
+  const passive = s.tab === 'schedule' || s.tab === 'history'
   const currentScanning =
     s.tab === 'map'
       ? s.map.scanning
       : s.tab === 'apps'
         ? s.apps.scanning
-        : s.tab === 'schedule'
+        : passive
           ? false
           : activeTab(s).scanning
   const reloadCurrent = () => {
@@ -334,7 +337,7 @@ export default function App() {
   // Re-derive the default selection as items stream in / the threshold changes,
   // until the user manually toggles this tab.
   useEffect(() => {
-    if (s.tab === 'map' || s.tab === 'apps' || s.tab === 'schedule' || touched.current[s.tab] || items.length === 0)
+    if (s.tab === 'map' || s.tab === 'apps' || passive || touched.current[s.tab] || items.length === 0)
       return
     if (s.tab === 'projects') {
       setSelection(staleSelection(items, nowSecs(), s.settings.staleDays))
@@ -432,6 +435,10 @@ export default function App() {
             setMenuOpen(false)
             dispatch({ type: 'openModal', modal: 'settings' })
           }}
+          onHistory={() => {
+            setMenuOpen(false)
+            dispatch({ type: 'setTab', tab: 'history' })
+          }}
           onAbout={() => {
             setMenuOpen(false)
             dispatch({ type: 'openModal', modal: 'about' })
@@ -446,13 +453,13 @@ export default function App() {
       <div className="flex items-end justify-between pr-5">
         <Tabs tab={s.tab} onTab={(tab: Tab) => dispatch({ type: 'setTab', tab })} showApps={showApps} />
         <div className="pb-1">
-          {s.tab !== 'schedule' && (
+          {!passive && (
             <RescanButton scanning={currentScanning} onReload={reloadCurrent} onStop={stopCurrent} />
           )}
         </div>
       </div>
 
-      {s.tab !== 'map' && s.tab !== 'apps' && s.tab !== 'schedule' && (
+      {s.tab !== 'map' && s.tab !== 'apps' && !passive && (
         <HeroBar
           reclaimable={selectedTotal(items, t.selection)}
           disk={t.disk}
@@ -462,7 +469,7 @@ export default function App() {
       )}
       <ScanLine
         scanning={
-          s.tab === 'map' ? s.map.scanning : s.tab === 'apps' || s.tab === 'schedule' ? false : t.scanning
+          s.tab === 'map' ? s.map.scanning : s.tab === 'apps' || passive ? false : t.scanning
         }
         phase={s.tab === 'map' ? 'map' : t.phase}
         scanned={s.tab === 'map' ? s.map.scanned : t.scanned}
@@ -529,6 +536,13 @@ export default function App() {
         />
       ) : s.tab === 'toolchains' ? (
         <ToolchainsView items={items} selection={t.selection} onToggle={onToggle} />
+      ) : s.tab === 'history' ? (
+        <HistoryView
+          history={s.history}
+          excludes={excludes}
+          onReveal={(p) => window.dscan.reveal(p)}
+          onClear={() => window.dscan.send({ cmd: 'historyClear' })}
+        />
       ) : (
         <ScheduleView />
       )}
@@ -561,6 +575,14 @@ export default function App() {
 
       <footer className="flex items-center border-t border-line bg-surface px-5 py-1.5 text-[11.5px] text-ink-soft">
         <span className="font-display text-[13px] text-ink">dscan</span>
+        <button
+          onClick={() => dispatch({ type: 'setTab', tab: 'history' })}
+          className="ml-auto hover:text-ink"
+        >
+          {s.history.cleans > 0
+            ? `${humanBytes(s.history.freed + s.history.trashed)} freed all time · History`
+            : 'History'}
+        </button>
       </footer>
 
       {s.modal === 'about' && (
