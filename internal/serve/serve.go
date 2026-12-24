@@ -284,8 +284,7 @@ func (s *server) runScanProjects(tab, root string, cancel <-chan struct{}, exclu
 	var bytes int64
 	var found []rules.Item // every artifact of this scan, for the history snapshot
 	engine.FindProjects(root, func(p engine.Project) {
-		dto := projectDTO(p)
-		it := rules.Item{Path: p.Path, Label: dto.Label, Bytes: p.Bytes, Tier: rules.Safe, Method: rules.Remove}
+		it, dto := ProjectItem(p)
 		found = append(found, it)
 		s.mu.Lock()
 		s.recordID(tab, dto.ID, it)
@@ -319,23 +318,14 @@ func (s *server) runScanToolchains(tab string, cancel <-chan struct{}) {
 	n := 0
 	var bytes, reclaim int64
 	toolchains.ScanAll(s.goos, s.home, func(v toolchains.Version) {
-		tier := rules.Review
-		if v.InUse {
-			tier = rules.Keep
-		}
-		it := rules.Item{
-			Path: v.Path, Label: v.Version, Bytes: v.Bytes,
-			Category: rules.Toolchains, Tier: tier, Method: v.Method,
-			Command: v.Command, Source: rules.Heuristic,
-		}
-		dto := toolchainDTO(it, v.Toolchain, v.Modified)
+		it, dto := ToolchainItem(v)
 		s.mu.Lock()
 		s.recordID(tab, dto.ID, it)
 		s.mu.Unlock()
 		s.emit(Event{Event: "item", Tab: tab, Item: &dto})
 		n++
 		bytes += v.Bytes
-		if tier == rules.Review {
+		if it.Tier == rules.Review {
 			reclaim += v.Bytes
 		}
 		s.emit(Event{Event: "progress", Tab: tab, Phase: "toolchains", Scanned: n, Bytes: bytes, Path: v.Path})

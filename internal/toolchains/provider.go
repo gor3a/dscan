@@ -108,3 +108,7 @@ func applyKeepPolicy(vs []Version) []Version {
 	}
 	return vs
 }
+
+// CompareVersions orders two version strings the way the keep-policy does
+// (numeric segments first, so "v20.19.4" > "v20.5.1"). It returns -1, 0 or 1.
+func CompareVersions(a, b string) int { return compareVersions(a, b) }
