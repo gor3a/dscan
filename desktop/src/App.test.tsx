@@ -528,8 +528,17 @@ describe('App when the settings cannot be loaded', () => {
   it('says which file to fix or remove', async () => {
     await renderFailed()
     expect(screen.getByRole('alert')).toHaveTextContent(
-      'Could not load your settings, so nothing was scanned. Could not read the settings file /u/dscan/settings.json: bad JSON. Fix or remove that file, then reopen dscan.',
+      'Could not load your settings, so nothing was scanned. Could not read the settings file /u/dscan/settings.json: bad JSON. Fix or remove that file, then reopen dscan. Removing it resets your settings, including excluded folders.',
     )
+  })
+
+  it('starts no apps scan from Reload on the Apps tab', async () => {
+    await renderFailed()
+    act(() => emit({ event: 'host', host: { arch: 'appleSilicon' } } as DscanEvent))
+    await click('Apps')
+    await click(/Reload/)
+    await press('r')
+    expect(send).not.toHaveBeenCalled()
   })
 
   it('sends nothing on mount or on tab switches', async () => {
@@ -547,12 +556,12 @@ describe('App when the settings cannot be loaded', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
-  it.each(['Projects', 'Map'])('starts no scan and saves nothing from Change on %s', async (tab) => {
+  it.each(['Projects', 'Map'])('opens no picker from Change on %s', async (tab) => {
     await renderFailed()
     await click(tab)
     send.mockClear()
     await click('Change…')
-    expect(pickFolder).toHaveBeenCalled()
+    expect(pickFolder).not.toHaveBeenCalled()
     expect(send).not.toHaveBeenCalled()
     expect(window.dscan.setSettings).not.toHaveBeenCalled()
   })
@@ -580,22 +589,37 @@ describe('App when the settings cannot be loaded', () => {
     expect(send).not.toHaveBeenCalled()
   })
 
-  it('does not open Settings, so nothing can be saved over the file', async () => {
+  it.each(['Cmd+,', 'the menu'])('does not open Settings from %s, so nothing can be saved over the file', async (from) => {
     await renderFailed()
-    await press(',')
+    if (from === 'Cmd+,') await press(',')
+    else {
+      await click(/menu/i)
+      await click(/Settings/)
+    }
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Add folder…' })).not.toBeInTheDocument()
     expect(window.dscan.setSettings).not.toHaveBeenCalled()
   })
 
-  it('reports a save the main process refused', async () => {
-    Object.assign(window.dscan, { setSettings: () => Promise.reject(failure) })
+  const saveRefused = async (reason: Error) => {
+    Object.assign(window.dscan, { setSettings: () => Promise.reject(reason) })
     render(<App />)
     await act(async () => {})
     await press(',')
     await click('dark')
-    expect(screen.getByRole('alert')).toHaveTextContent(
-      'Could not save your settings. Could not read the settings file /u/dscan/settings.json: bad JSON. Fix or remove that file, then reopen dscan.',
+    return screen.getByRole('alert').textContent
+  }
+
+  it('says which file to fix when a save is refused because it cannot be read', async () => {
+    expect(await saveRefused(failure)).toBe(
+      'Could not save your settings. Could not read the settings file /u/dscan/settings.json: bad JSON. Fix or remove that file, then reopen dscan. Removing it resets your settings, including excluded folders.',
     )
+  })
+
+  it('does not tell the user to remove the file when writing it fails', async () => {
+    const full = new Error(
+      "Error invoking remote method 'dscan:setSettings': Error: ENOSPC: no space left on device, write",
+    )
+    expect(await saveRefused(full)).toBe('Could not save your settings. ENOSPC: no space left on device, write.')
   })
 })

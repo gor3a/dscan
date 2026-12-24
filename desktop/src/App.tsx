@@ -75,7 +75,12 @@ const nowSecs = () => Math.floor(Date.now() / 1000)
 // The main process's reason, without Electron's IPC wrapper around it.
 const settingsFailure = (what: string, e: unknown) => {
   const why = String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']*': (Error: )?/, '')
-  return `${what} ${why}. Fix or remove that file, then reopen dscan.`
+  // Only a file that cannot be read is the user's to fix. A failed write
+  // (disk full) leaves a good file that must not be removed.
+  const advice = why.startsWith('Could not read the settings file ')
+    ? ' Fix or remove that file, then reopen dscan. Removing it resets your settings, including excluded folders.'
+    : ''
+  return `${what} ${why}.${advice}`
 }
 
 export default function App() {
@@ -202,8 +207,14 @@ export default function App() {
 
   const startedApps = useRef(false)
   const scanApps = () => {
+    if (!settingsLoaded) return
     dispatch({ type: 'startScan', tab: 'apps' })
     window.dscan.send({ cmd: 'apps' })
+  }
+
+  // Saving from the modal before the settings are in would write the defaults.
+  const openSettings = () => {
+    if (settingsLoaded) dispatch({ type: 'openModal', modal: 'settings' })
   }
 
   const showApps = platform === 'darwin' && s.apps.hostAppleSilicon
@@ -240,7 +251,7 @@ export default function App() {
         reloadCurrent()
       } else if (mod && e.key === ',') {
         e.preventDefault()
-        dispatch({ type: 'openModal', modal: 'settings' })
+        openSettings()
       } else if (mod && /^[1-9]$/.test(e.key)) {
         const target = tabs[Number(e.key) - 1]
         if (target) {
@@ -417,6 +428,7 @@ export default function App() {
     window.dscan.send({ cmd: 'clean', ids, tab: 'projects' })
   }
   const onChangeFolder = async () => {
+    if (!settingsLoaded) return
     const dir = await window.dscan.pickFolder()
     if (dir) {
       scanProjects(dir)
@@ -435,6 +447,7 @@ export default function App() {
     scanMap(mapRoot.current)
   }
   const onMapChangeFolder = async () => {
+    if (!settingsLoaded) return
     const dir = await window.dscan.pickFolder()
     if (dir) {
       scanMap(dir)
@@ -474,7 +487,7 @@ export default function App() {
           }}
           onSettings={() => {
             setMenuOpen(false)
-            dispatch({ type: 'openModal', modal: 'settings' })
+            openSettings()
           }}
           onAbout={() => {
             setMenuOpen(false)
@@ -617,7 +630,7 @@ export default function App() {
           onSupport={() => window.dscan.openExternal(KOFI)}
         />
       )}
-      {s.modal === 'settings' && settingsLoaded && (
+      {s.modal === 'settings' && (
         <SettingsModal
           settings={s.settings}
           onChange={(set: Settings) => {
