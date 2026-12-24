@@ -208,6 +208,52 @@ func TestNotifyRunClean(t *testing.T) {
 	if len(cleans) != 1 || cleans[0].Source != "scheduled" || cleans[0].Freed != 4000 {
 		t.Fatalf("the auto-clean should be recorded: %+v", cleans)
 	}
+	// Stamped when the clean finished: a scan that started in between must not
+	// read it as older than itself.
+	if cleans[0].At <= 50_000 {
+		t.Errorf("clean stamped %d, want later than the scan start", cleans[0].At)
+	}
+}
+
+// A process stuck holding the history lock must not stall the auto-clean.
+func TestNotifyRunCleansWhileHistoryLocked(t *testing.T) {
+	home := t.TempDir()
+	npm := filepath.Join(home, ".npm")
+	mkfile(t, filepath.Join(npm, "blob"), 4000)
+	t.Setenv("DSCAN_TRASH_DIR", t.TempDir())
+	dir := t.TempDir()
+	lock, err := os.OpenFile(filepath.Join(dir, "history.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Close()
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
+		t.Fatal(err)
+	}
+	hist := history.Open(dir)
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		notifyRun(true, nil, hist, home, time.Unix(50_000, 0))
+	}()
+	cleaned := false
+	for deadline := time.Now().Add(30 * time.Second); !cleaned && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		_, err := os.Stat(npm)
+		cleaned = os.IsNotExist(err)
+	}
+	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
+		t.Fatal(err)
+	}
+	<-done
+
+	if !cleaned {
+		t.Error("the auto-clean waited for the history lock")
+	}
+	cleans, scans := hist.Load()
+	if len(cleans) != 1 || len(scans) != 1 || scans[0].At != 50_000 || len(scans[0].Items) != 1 {
+		t.Errorf("both records should be written once the lock is free: %+v and %+v", scans, cleans)
+	}
 }
 
 func TestNotifyRunHonoursExcludes(t *testing.T) {
@@ -227,6 +273,69 @@ func TestNotifyRunHonoursExcludes(t *testing.T) {
 	cleans, scans := hist.Load()
 	if len(cleans) != 0 || len(scans) != 1 || len(scans[0].Items) != 0 {
 		t.Errorf("want one empty snapshot and no clean, got %+v and %+v", scans, cleans)
+	}
+}
+
+// With the excluded folders unknown, the scan may have covered one of them:
+// nothing from it is stored or named, only the total.
+func TestScheduledFactsUnknownExcludes(t *testing.T) {
+	for _, clean := range []bool{false, true} {
+		for _, seeded := range []bool{false, true} {
+			home, blob := fixtureHome(t)
+			mkfile(t, blob, 2<<20) // big enough to count as regrowth
+			writeDesktopSettings(t, home, `{"excludes":`)
+			hist := history.Open(t.TempDir())
+			if seeded {
+				_ = hist.RecordClean(history.Clean{At: 1000, Source: "desktop", Tab: "cleanup", Count: 1,
+					Items: []history.CleanItem{{Path: filepath.Join(home, ".npm"), Label: "npm cache", Bytes: 9 << 20, Method: "remove"}}})
+			}
+
+			f := scheduledFacts(clean, "", false, false, hist)
+
+			cleans, scans := hist.Load()
+			want := 0
+			if seeded {
+				want = 1
+			}
+			if len(scans) != 0 || len(cleans) != want {
+				t.Errorf("clean=%v seeded=%v: nothing may be stored, got %+v and %+v", clean, seeded, scans, cleans)
+			}
+			if f.reclaimable != 2<<20 || f.cleaned || f.skipped != clean || len(f.biggest) != 0 || f.regrown != 0 || len(f.regrownTop) != 0 {
+				t.Errorf("clean=%v seeded=%v: facts wrong: %+v", clean, seeded, f)
+			}
+			f.reclaimable = 1 << 30 // past the threshold, so there is a message
+			wantMsg := "1.0GB can be freed."
+			if clean {
+				wantMsg += " Auto-clean skipped: settings could not be read."
+			}
+			if got := notifyMessage(f); got != wantMsg {
+				t.Errorf("clean=%v seeded=%v: message %q, want %q", clean, seeded, got, wantMsg)
+			}
+			if _, err := os.Stat(blob); err != nil {
+				t.Errorf("clean=%v seeded=%v: nothing may be deleted: %v", clean, seeded, err)
+			}
+		}
+	}
+}
+
+func TestScheduledFactsReadableSettingsRecords(t *testing.T) {
+	for _, clean := range []bool{false, true} {
+		home, _ := fixtureHome(t) // no settings file: excludes known to be none
+		hist := history.Open(t.TempDir())
+
+		f := scheduledFacts(clean, "", false, false, hist)
+
+		cleans, scans := hist.Load()
+		wantCleans := 0
+		if clean {
+			wantCleans = 1
+		}
+		if len(scans) != 1 || len(scans[0].Items) != 1 || len(cleans) != wantCleans {
+			t.Errorf("clean=%v: want a snapshot and %d cleans, got %+v and %+v", clean, wantCleans, scans, cleans)
+		}
+		if f.skipped || len(f.biggest) != 1 || f.biggest[0].label != "npm cache" {
+			t.Errorf("clean=%v: %s should be named: %+v", clean, home, f)
+		}
 	}
 }
 

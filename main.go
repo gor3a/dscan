@@ -52,10 +52,15 @@ func isHistoryMode(args []string) bool { return len(args) > 1 && args[1] == "his
 // recordScan stores a snapshot of a finished cleanup scan and returns it. It is
 // stamped with the time the scan started.
 func recordScan(hist *history.Store, items []rules.Item, source, home string, started time.Time) history.Scan {
-	d, _ := engine.DiskUsage(home)
-	sc := history.NewScan(items, source, "cleanup", "", d.Free, d.Total, started)
+	sc := newCleanupScan(items, source, home, started)
 	_ = hist.RecordScan(sc)
 	return sc
+}
+
+// newCleanupScan builds the snapshot of a cleanup scan without storing it.
+func newCleanupScan(items []rules.Item, source, home string, started time.Time) history.Scan {
+	d, _ := engine.DiskUsage(home)
+	return history.NewScan(items, source, "cleanup", "", d.Free, d.Total, started)
 }
 
 // recordClean logs a clean that really ran. Dry runs and empty cleans are not
@@ -273,12 +278,15 @@ func topSized(list []sized, n int) string {
 // taken before the scan starts.
 func notifyRun(autoClean bool, excludes []string, hist *history.Store, home string, now time.Time) notifyFacts {
 	items := engine.ScanAll(runtime.GOOS, home, false, nil, nil, excludes)
-	sc := recordScan(hist, items, "scheduled", home, now)
+	sc := newCleanupScan(items, "scheduled", home, now)
+	// Written last: storing takes the history lock, and a stuck holder must not
+	// stall the auto-clean.
+	defer func() { _ = hist.RecordScan(sc) }()
 	safe := engine.AutoSafeSelection(items)
 	f := notifyFacts{reclaimable: sc.Reclaimable}
 	if autoClean {
 		res := clean.Run(safe, clean.Options{})
-		recordClean(hist, res, "scheduled", false, now)
+		recordClean(hist, res, "scheduled", false, time.Now())
 		f.cleaned, f.freed = true, res.FreedBytes
 		for _, a := range res.Actions {
 			if a.Err == nil {
@@ -302,11 +310,25 @@ func notifyRun(autoClean bool, excludes []string, hist *history.Store, home stri
 // runNotify is the scheduled background job
 // (`dscan notify [--clean] [--settings <path>] [--no-settings]`).
 func runNotify(autoClean bool, settingsPath string, settingsGiven, noSettings bool, hist *history.Store) {
+	notify.Notify("dscan", notifyMessage(scheduledFacts(autoClean, settingsPath, settingsGiven, noSettings, hist)))
+}
+
+// scheduledFacts runs the scheduled job under the settings. If the excluded
+// folders are unknown, the scan may cover one: nothing from it is stored or
+// named, and nothing is cleaned.
+func scheduledFacts(autoClean bool, settingsPath string, settingsGiven, noSettings bool, hist *history.Store) notifyFacts {
 	home, _ := os.UserHomeDir()
-	excludes, allowed := notifyPlan(settingsPath, settingsGiven, noSettings, autoClean)
-	f := notifyRun(allowed, excludes, hist, home, time.Now())
-	f.skipped = autoClean && !allowed
-	notify.Notify("dscan", notifyMessage(f))
+	// Asked as if cleaning, notifyPlan's answer is "are the excludes known".
+	excludes, known := notifyPlan(settingsPath, settingsGiven, noSettings, true)
+	if !known {
+		hist = nil
+	}
+	f := notifyRun(autoClean && known, excludes, hist, home, time.Now())
+	f.skipped = autoClean && !known
+	if !known {
+		f.biggest = nil
+	}
+	return f
 }
 
 // notifyMessage turns the facts into one short notification body, or "" when
