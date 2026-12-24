@@ -1,5 +1,5 @@
 import { readFileSync, writeFileSync, renameSync, existsSync, lstatSync } from 'node:fs'
-import { join } from 'node:path'
+import { isAbsolute, join, parse, resolve } from 'node:path'
 
 export interface Settings {
   staleDays: number
@@ -29,6 +29,23 @@ const DEFAULT_SETTINGS: Settings = {
   projectsSort: 'size',
 }
 
+// cleanExcludes returns the folders in the form that matching relies on (no
+// trailing slash, "//" or "."). One that would protect nothing throws. Empty
+// entries are skipped, as the CLI does.
+function cleanExcludes(v: unknown): string[] {
+  if (!Array.isArray(v) || !v.every((e) => typeof e === 'string'))
+    throw new Error('"excludes" must be a list of folder paths')
+  const out = new Set<string>()
+  for (const e of v as string[]) {
+    if (e === '') continue
+    const clean = resolve(e)
+    if (!isAbsolute(e) || clean === parse(clean).root)
+      throw new Error(`excluded folder ${JSON.stringify(e)} must be an absolute path below the root`)
+    out.add(clean)
+  }
+  return [...out]
+}
+
 // parseSettings checks only the fields where a wrong shape is dangerous or
 // crashes: excludes (what must not be deleted), schedule and scheduleAutoClean
 // (install an unattended job), lastProjectRoot (the UI calls string methods).
@@ -36,15 +53,15 @@ function parseSettings(text: string): Partial<Settings> {
   const v: unknown = JSON.parse(text)
   if (typeof v !== 'object' || v === null || Array.isArray(v)) throw new Error('not a JSON object')
   const { excludes, schedule, scheduleAutoClean, lastProjectRoot } = v as Record<string, unknown>
-  if (excludes !== undefined && !(Array.isArray(excludes) && excludes.every((e) => typeof e === 'string')))
-    throw new Error('"excludes" must be a list of folder paths')
   if (schedule !== undefined && !['off', 'daily', 'weekly'].includes(schedule as string))
     throw new Error('"schedule" must be "off", "daily" or "weekly"')
   if (scheduleAutoClean !== undefined && typeof scheduleAutoClean !== 'boolean')
     throw new Error('"scheduleAutoClean" must be true or false')
   if (lastProjectRoot != null && typeof lastProjectRoot !== 'string')
     throw new Error('"lastProjectRoot" must be a folder path')
-  return v as Partial<Settings>
+  const out = v as Partial<Settings>
+  if (excludes !== undefined) out.excludes = cleanExcludes(excludes)
+  return out
 }
 
 // Store reads/writes typed JSON files under a base directory (the app's
@@ -69,6 +86,8 @@ export class Store {
 
   setSettings(partial: Partial<Settings>): Settings {
     const next = { ...this.getSettings(), ...partial }
+    // Never write a list the next launch would refuse.
+    if (partial.excludes !== undefined) next.excludes = cleanExcludes(partial.excludes)
     this.write('settings.json', next)
     return next
   }

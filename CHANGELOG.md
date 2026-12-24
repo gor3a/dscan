@@ -50,6 +50,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   file untouched, scans and cleans nothing, and names the file to fix or remove.
   `--yes` and scheduled auto-clean now also refuse a settings file that is
   `null` or has `null` excludes.
+  An excluded folder stored with a trailing slash is now honoured, and the app
+  refuses `/` or a relative path as an excluded folder.
 - Projects tab: excluded projects could still be cleaned if they had been
   selected before the exclude.
 - Projects tab: rows showed the artifact name (e.g. `.next`) instead of the

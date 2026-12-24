@@ -1,6 +1,10 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, fireEvent, act, waitFor } from '@testing-library/react'
 import App from './App'
+import { mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { Store } from '../electron/store'
 import type { DscanEvent, ItemDTO } from './lib/protocol'
 
 const NOW = Math.floor(Date.now() / 1000)
@@ -621,5 +625,74 @@ describe('App when the settings cannot be loaded', () => {
       "Error invoking remote method 'dscan:setSettings': Error: ENOSPC: no space left on device, write",
     )
     expect(await saveRefused(full)).toBe('Could not save your settings. ENOSPC: no space left on device, write.')
+  })
+})
+
+describe('App excluded folder shapes', () => {
+  const row = (path: string, over: Partial<ItemDTO> = {}): ItemDTO => ({
+    id: path,
+    path,
+    label: path,
+    bytes: 1000,
+    category: 'Caches',
+    tier: 'SAFE',
+    method: 'remove',
+    source: 'catalog',
+    selectable: true,
+    ...over,
+  })
+
+  it('protects a row under an exclude stored with a trailing slash', async () => {
+    const dir = mkdtempSync(join(tmpdir(), 'dscan-app-'))
+    writeFileSync(join(dir, 'settings.json'), '{"excludes":["/a/"]}')
+    Object.assign(window.dscan, { getSettings: async () => new Store(dir).getSettings() })
+    render(<App />)
+    await act(async () => {})
+    expect(send).toHaveBeenCalledWith({ cmd: 'scan', kind: 'caches', excludes: ['/a'] })
+    act(() => {
+      emit({ event: 'item', tab: 'cleanup', item: row('/a/cache') })
+      emit({ event: 'item', tab: 'cleanup', item: row('/b/cache') })
+    })
+    expect(screen.queryByText('/a/cache')).not.toBeInTheDocument()
+    send.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: /Free up/ }))
+    expect(send.mock.calls.find((c) => c[0].cmd === 'clean')![0].ids).toEqual(['/b/cache'])
+  })
+
+  const addFolder = async (picked: string) => {
+    Object.assign(window.dscan, { pickFolder: () => Promise.resolve(picked) })
+    render(<App />)
+    await act(async () => {})
+    await act(async () => {
+      fireEvent.keyDown(window, { key: ',', metaKey: true })
+    })
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: 'Add folder…' }))
+    })
+  }
+
+  it('refuses the disk root from Add folder', async () => {
+    await addFolder('/')
+    expect(screen.getByRole('dialog')).toHaveTextContent('The whole disk cannot be excluded.')
+    expect(window.dscan.setSettings).not.toHaveBeenCalled()
+  })
+
+  it('saves a normal folder from Add folder', async () => {
+    await addFolder('/h/keep')
+    expect(screen.getByRole('dialog')).not.toHaveTextContent('cannot be excluded')
+    expect(window.dscan.setSettings).toHaveBeenCalledWith(
+      expect.objectContaining({ excludes: ['/h/keep'] }),
+    )
+  })
+
+  it('refuses the disk root from a row whose parent is the root', async () => {
+    render(<App />)
+    await act(async () => {})
+    act(() =>
+      emit({ event: 'item', tab: 'cleanup', item: row('/node_modules', { kind: 'node_modules' }) }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: 'Exclude from scans' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('The whole disk cannot be excluded.')
+    expect(window.dscan.setSettings).not.toHaveBeenCalled()
   })
 })

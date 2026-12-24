@@ -6,7 +6,7 @@ import { cleanableIds, pruneSelection } from './lib/projectSelection'
 import type { ProjectsLayout } from './lib/projects'
 import type { SortBy } from './lib/sortItems'
 import { resolveTheme } from './lib/theme'
-import { applyExcludes, excludeTargetFor } from './lib/exclude'
+import { applyExcludes, excludeTargetFor, canExclude, ROOT_EXCLUDE_REFUSED } from './lib/exclude'
 import { humanBytes } from './lib/format'
 import { HeroBar } from './components/HeroBar'
 import { CleanConfirmDialog } from './components/CleanConfirmDialog'
@@ -436,7 +436,10 @@ export default function App() {
     }
   }
   const onExclude = (item: ItemDTO) => {
-    const next = [...excludes, excludeTargetFor(item)]
+    const target = excludeTargetFor(item)
+    // A row directly under the disk root has the root as its folder.
+    if (!canExclude(target)) return setSettingsError(ROOT_EXCLUDE_REFUSED)
+    const next = [...excludes, target]
     dispatch({ type: 'setSettings', settings: { ...s.settings, excludes: next } })
     saveSettings({ excludes: next })
   }
