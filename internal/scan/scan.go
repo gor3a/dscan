@@ -78,13 +78,14 @@ func TopNLargestCancel(root string, n int, covered map[string]bool, cancel <-cha
 	if err != nil {
 		return nil
 	}
+	ex := NewExcludes(excludes)
 	var items []Found
 	for _, de := range entries {
 		if canceled(cancel) {
 			break
 		}
 		p := filepath.Join(root, de.Name())
-		if IsExcluded(p, excludes) || overlapsCovered(p, covered) {
+		if ex.IsExcluded(p) || overlapsCovered(p, covered) {
 			continue
 		}
 		size, _ := DirSizeCancel(p, cancel)
@@ -93,7 +94,7 @@ func TopNLargestCancel(root string, n int, covered map[string]bool, cancel <-cha
 		}
 		it := rules.ClassifyHeuristic(p)
 		it.Bytes = size
-		if CoversExcluded(p, excludes) {
+		if ex.CoversExcluded(p) {
 			it.Tier = rules.Keep
 		}
 		items = append(items, it)

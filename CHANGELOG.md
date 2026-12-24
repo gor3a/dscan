@@ -44,6 +44,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Excluded folders could still be cleaned when reached by another name: through
+  a symlink (for example an excluded drive that `~/.cargo` points to) or, on
+  macOS, with different letter case. dscan now recognises the folder itself, in
+  the terminal, in scheduled auto-clean and in the app. The app also refuses to
+  delete, trash or uninstall anything in or containing an excluded folder, and
+  no longer offers excluded toolchains or leftovers.
 - A damaged or unreadable settings file could lose your excluded folders: the
   app silently used the defaults, so "Free up" could delete items inside an
   excluded folder, and the next save overwrote the file. The app now leaves the

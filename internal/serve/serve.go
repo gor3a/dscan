@@ -74,6 +74,9 @@ func run(in io.Reader, out io.Writer, goos, home string, opts serveOpts) error {
 	}()
 
 	for req := range reqs {
+		if (req.Cmd == "scan" || req.Cmd == "map") && req.Excludes != nil {
+			s.excludes = req.Excludes
+		}
 		switch req.Cmd {
 		case "scan":
 			s.startScan(req)
@@ -110,6 +113,10 @@ type server struct {
 	cancels    map[string]chan struct{}       // in-flight scan cancel chan, keyed by tab
 	rootOf     map[string]string              // artifact id -> project root (projects tab), guarded by mu
 	wg         sync.WaitGroup                 // all in-flight ops (drained before Run returns)
+	// excludes are the folders of the latest scan or map request that named
+	// any. Deletions and requests that carry none are checked against them.
+	// Only the request loop touches the field.
+	excludes []string
 }
 
 func (s *server) emit(e Event) {
@@ -154,6 +161,7 @@ func (s *server) startScan(req Request) {
 		tab = "toolchains"
 	}
 	cancel := s.beginScan(tab)
+	excludes := s.excludes
 
 	s.wg.Add(1)
 	go func() {
@@ -162,7 +170,7 @@ func (s *server) startScan(req Request) {
 		case "projects":
 			s.runScanProjects(tab, req.Root, cancel, req.Excludes)
 		case "toolchains":
-			s.runScanToolchains(tab, cancel)
+			s.runScanToolchains(tab, cancel, excludes)
 		default:
 			s.runScan(tab, req.System, cancel, req.Excludes)
 		}
@@ -203,6 +211,10 @@ func (s *server) trashPath(tab, path string) {
 		s.emit(Event{Event: "cleanResult", Tab: tab, Errors: []string{err.Error()}})
 		return
 	}
+	if protected(scan.NewExcludes(s.excludes), path) {
+		s.emit(Event{Event: "cleanResult", Tab: tab, Errors: []string{path + ": " + excludedRefusal}})
+		return
+	}
 	size, _ := scan.DirSizeCancel(path, nil)
 	if err := clean.Trash(path); err != nil {
 		s.emit(Event{Event: "cleanResult", Tab: tab, Errors: []string{err.Error()}})
@@ -234,13 +246,17 @@ func (s *server) runScanProjects(tab, root string, cancel <-chan struct{}, exclu
 	s.emit(Event{Event: "scanDone", Tab: tab, Reclaimable: bytes})
 }
 
-func (s *server) runScanToolchains(tab string, cancel <-chan struct{}) {
+func (s *server) runScanToolchains(tab string, cancel <-chan struct{}, excludes []string) {
 	if d, err := engine.DiskUsage(s.home); err == nil {
 		s.emit(Event{Event: "disk", Tab: tab, Disk: &diskInfo{Used: d.Used, Free: d.Free, Total: d.Total}})
 	}
 	n := 0
 	var bytes, reclaim int64
+	ex := scan.NewExcludes(excludes)
 	toolchains.ScanAll(s.goos, s.home, func(v toolchains.Version) {
+		if protected(ex, v.Path) {
+			return
+		}
 		tier := rules.Review
 		if v.InUse {
 			tier = rules.Keep
@@ -381,24 +397,36 @@ func (s *server) startCleanPlan(req Request) {
 }
 
 func (s *server) startClean(tab string, ids []string, dryRun bool) {
+	excludes := s.excludes
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		// No barrier: clean acts on whatever the scan has streamed into byID so
 		// far, so the user can clean found items while the scan keeps running.
 		s.mu.Lock()
-		var items []rules.Item
+		var found []rules.Item
 		for _, id := range ids {
 			if it, ok := s.byID[id]; ok && s.inScope(tab, id) {
-				items = append(items, it)
+				found = append(found, it)
 			}
 		}
 		s.mu.Unlock()
 
+		// Checked again here: the exclude may be newer than the scan.
+		ex := scan.NewExcludes(excludes)
+		var items []rules.Item
+		var errs []string
+		for _, it := range found {
+			if protected(ex, it.Path) {
+				errs = append(errs, it.Label+": "+excludedRefusal)
+				continue
+			}
+			items = append(items, it)
+		}
+
 		res := clean.Run(items, clean.Options{DryRun: dryRun})
 
 		var freed, trashed int64
-		var errs []string
 		for _, a := range res.Actions {
 			if a.Err != nil {
 				errs = append(errs, a.Item.Label+": "+a.Err.Error())
@@ -461,8 +489,12 @@ func (s *server) startApps() {
 // appLeftovers emits the support files associated with an app's bundle id.
 func (s *server) appLeftovers(appPath string) {
 	_, bundleID := apps.BundleInfo(appPath)
+	ex := scan.NewExcludes(s.excludes)
 	var dtos []leftoverDTO
 	for _, l := range apps.Leftovers(s.home, bundleID) {
+		if protected(ex, l.Path) {
+			continue
+		}
 		dtos = append(dtos, toLeftoverDTO(l))
 	}
 	s.emit(Event{Event: "leftovers", Tab: "apps", Path: appPath, Leftovers: dtos})
@@ -470,11 +502,13 @@ func (s *server) appLeftovers(appPath string) {
 
 // uninstall moves each given path to the Trash (app bundle + chosen leftovers).
 func (s *server) uninstall(tab string, paths []string) {
+	excludes := s.excludes
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		var trashed int64
 		var errs []string
+		ex := scan.NewExcludes(excludes)
 		for _, p := range paths {
 			if p == "" || !filepath.IsAbs(p) {
 				errs = append(errs, "invalid path: "+p)
@@ -482,6 +516,10 @@ func (s *server) uninstall(tab string, paths []string) {
 			}
 			if _, err := os.Stat(p); err != nil {
 				errs = append(errs, err.Error())
+				continue
+			}
+			if protected(ex, p) {
+				errs = append(errs, filepath.Base(p)+": "+excludedRefusal)
 				continue
 			}
 			size, _ := scan.DirSizeCancel(p, nil)
@@ -493,6 +531,13 @@ func (s *server) uninstall(tab string, paths []string) {
 		}
 		s.emit(Event{Event: "cleanResult", Tab: tab, Trashed: trashed, Errors: errs})
 	}()
+}
+
+const excludedRefusal = "not removed: it is in, or contains, an excluded folder"
+
+// protected reports whether deleting path would delete excluded content.
+func protected(ex *scan.Excludes, path string) bool {
+	return ex.IsExcluded(path) || ex.CoversExcluded(path)
 }
 
 func canceledCh(c <-chan struct{}) bool {

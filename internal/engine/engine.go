@@ -19,6 +19,7 @@ func ScanAll(goos, home string, system bool, onItem func(rules.Item), cancel <-c
 	var items []rules.Item
 	covered := map[string]bool{}
 	procs := procSnapshot()
+	ex := scan.NewExcludes(excludes)
 	for _, e := range rules.Catalog(goos, home) {
 		if canceled(cancel) {
 			break
@@ -35,7 +36,7 @@ func ScanAll(goos, home string, system bool, onItem func(rules.Item), cancel <-c
 			continue
 		}
 		path := e.Expand(home)
-		if scan.IsExcluded(path, excludes) || scan.CoversExcluded(path, excludes) || isDescendant(path, covered) {
+		if ex.IsExcluded(path) || ex.CoversExcluded(path) || isDescendant(path, covered) {
 			continue
 		}
 		size, _ := scan.DirSizeCancel(path, cancel)
