@@ -215,6 +215,23 @@ func TestNotifyRunClean(t *testing.T) {
 	}
 }
 
+// holdHistoryLock takes the history lock of dir as another dscan process would.
+// The returned release may be called more than once.
+func holdHistoryLock(t *testing.T, dir string) (release func()) {
+	t.Helper()
+	f, err := os.OpenFile(filepath.Join(dir, "history.lock"), os.O_CREATE|os.O_RDWR, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	release = func() { _ = f.Close() } // closing drops the lock
+	t.Cleanup(release)
+	return release
+}
+
 // A process stuck holding the history lock must not stall the auto-clean.
 func TestNotifyRunCleansWhileHistoryLocked(t *testing.T) {
 	home := t.TempDir()
@@ -222,14 +239,7 @@ func TestNotifyRunCleansWhileHistoryLocked(t *testing.T) {
 	mkfile(t, filepath.Join(npm, "blob"), 4000)
 	t.Setenv("DSCAN_TRASH_DIR", t.TempDir())
 	dir := t.TempDir()
-	lock, err := os.OpenFile(filepath.Join(dir, "history.lock"), os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer lock.Close()
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_EX); err != nil {
-		t.Fatal(err)
-	}
+	release := holdHistoryLock(t, dir)
 	hist := history.Open(dir)
 
 	done := make(chan struct{})
@@ -242,9 +252,7 @@ func TestNotifyRunCleansWhileHistoryLocked(t *testing.T) {
 		_, err := os.Stat(npm)
 		cleaned = os.IsNotExist(err)
 	}
-	if err := syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); err != nil {
-		t.Fatal(err)
-	}
+	release()
 	<-done
 
 	if !cleaned {
@@ -698,7 +706,7 @@ func TestRunNotifyArgs(t *testing.T) {
 			home, blob := fixtureHome(t)
 			settings := writeSettings(t, excluding(home))
 
-			runNotifyArgs(append([]string{"dscan", "notify"}, c.args(settings)...), nil)
+			runNotifyArgs(append([]string{"dscan", "notify"}, c.args(settings)...), func() *history.Store { return nil })
 
 			_, err := os.Stat(blob)
 			if cleaned := os.IsNotExist(err); cleaned != c.cleaned {
@@ -765,7 +773,8 @@ func TestRecordScanAndClean(t *testing.T) {
 		{Path: filepath.Join(home, "Movies"), Label: "Movies", Bytes: 900, Tier: rules.Review},
 	}
 	now := time.Unix(1000, 0)
-	sc := recordScan(hist, items, "cli", home, now)
+	sc := newCleanupScan(items, "cli", home, now)
+	_ = hist.RecordScan(sc)
 	if sc.Reclaimable != 500 || sc.Source != "cli" || sc.Kind != "cleanup" || sc.At != 1000 || sc.Total <= 0 {
 		t.Fatalf("returned snapshot wrong: %+v", sc)
 	}
@@ -828,6 +837,11 @@ func TestRunHistory(t *testing.T) {
 	if !strings.Contains(out.String(), "History is off") {
 		t.Errorf("nil store should say history is off, got %q", out.String())
 	}
+	out.Reset()
+	runHistory(&out, nil, true, time.Unix(3000, 0))
+	if !strings.Contains(out.String(), "History is off") || !strings.Contains(out.String(), "not cleared") {
+		t.Errorf("--clear with history off should say nothing was cleared, got %q", out.String())
+	}
 }
 
 // TestHistoryArguments runs main in a child process against a seeded store under
@@ -841,12 +855,14 @@ func TestHistoryArguments(t *testing.T) {
 	cases := []struct {
 		args    string
 		refused string // the argument named in the refusal; "" means accepted
+		stuck   bool   // the log cannot be removed
 	}{
-		{"--clear --dry-run", "--dry-run"},
-		{"--cleer", "--cleer"},
-		{"--help", "--help"},
-		{"extra", "extra"},
-		{"--clear", ""},
+		{"--clear --dry-run", "--dry-run", false},
+		{"--cleer", "--cleer", false},
+		{"--help", "--help", false},
+		{"extra", "extra", false},
+		{"--clear", "", false},
+		{"--clear", "", true},
 	}
 	for _, c := range cases {
 		t.Run(c.args, func(t *testing.T) {
@@ -866,9 +882,23 @@ func TestHistoryArguments(t *testing.T) {
 			defer cancel()
 			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHistoryArguments$")
 			cmd.Env = append(os.Environ(), "DSCAN_TEST_HISTORY_ARGS="+c.args)
+			if c.stuck {
+				// A non-empty directory cannot be removed, even by root.
+				if err := os.Remove(seeded); err != nil {
+					t.Fatal(err)
+				}
+				mkfile(t, filepath.Join(seeded, "x"), 1)
+			}
 
 			out, runErr := cmd.CombinedOutput()
 
+			if c.stuck {
+				var exit *exec.ExitError
+				if !errors.As(runErr, &exit) || exit.ExitCode() != 1 || !strings.Contains(string(out), "could not clear history") {
+					t.Errorf("want exit 1 and the reason, got %v: %s", runErr, out)
+				}
+				return
+			}
 			after, readErr := os.ReadFile(seeded)
 			if c.refused == "" {
 				if runErr != nil || !errors.Is(readErr, os.ErrNotExist) {
@@ -907,6 +937,109 @@ func TestRunYesRecords(t *testing.T) {
 	}
 	if cleans, _ := hist.Load(); len(cleans) != 1 || cleans[0].Source != "cli" {
 		t.Fatalf("real run: want 1 cli clean, got %+v", cleans)
+	}
+}
+
+// The clean and its result must not wait for a process stuck on the history lock.
+func TestRunYesCleansAndReportsWhileHistoryLocked(t *testing.T) {
+	home, blob := fixtureHome(t)
+	dir := t.TempDir()
+	release := holdHistoryLock(t, dir)
+	hist := history.Open(dir)
+	stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdout.Close()
+	real := os.Stdout
+	os.Stdout = stdout
+
+	errc := make(chan error, 1)
+	go func() { errc <- runYes(home, false, false, "", false, false, hist) }()
+	cleaned, reported := false, false
+	for deadline := time.Now().Add(5 * time.Second); !(cleaned && reported) && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+		_, statErr := os.Stat(blob)
+		cleaned = os.IsNotExist(statErr)
+		out, _ := os.ReadFile(stdout.Name())
+		reported = strings.Contains(string(out), "Freed ")
+	}
+	release()
+	runErr := <-errc
+	os.Stdout = real
+
+	if runErr != nil {
+		t.Fatal(runErr)
+	}
+	if !cleaned || !reported {
+		t.Errorf("--yes waited for the history lock: cleaned=%v reported=%v", cleaned, reported)
+	}
+	cleans, scans := hist.Load()
+	if len(cleans) != 1 || len(scans) != 1 || len(scans[0].Items) != 1 {
+		t.Errorf("both records should be written once the lock is free: %+v and %+v", scans, cleans)
+	}
+}
+
+// With the excluded folders unknown, the checklist still opens (with a warning)
+// but its scan may cover one of them, so there is no snapshot to store.
+func TestScanForChecklist(t *testing.T) {
+	home, _ := fixtureHome(t)
+	items, snap, warning := scanForChecklist(home, false, "", false, false)
+	if len(items) == 0 || warning != "" || snap == nil || snap.Source != "cli" || len(snap.Items) != 1 {
+		t.Errorf("known excludes: items=%d snap=%+v warning=%q", len(items), snap, warning)
+	}
+
+	writeDesktopSettings(t, home, `{"excludes":`)
+	items, snap, warning = scanForChecklist(home, false, "", false, false)
+	if len(items) == 0 || snap != nil || !strings.Contains(warning, "excluded folders unknown") {
+		t.Errorf("unknown excludes: items=%d snap=%+v warning=%q", len(items), snap, warning)
+	}
+}
+
+// TestModesThatDoNotUseHistoryLeaveItAlone runs main in a child process. Opening
+// the store imports the old log, so an untouched history.json proves that the
+// mode never opened it.
+func TestModesThatDoNotUseHistoryLeaveItAlone(t *testing.T) {
+	if args := os.Getenv("DSCAN_TEST_MODE_ARGS"); args != "" {
+		os.Args = append([]string{"dscan"}, strings.Fields(args)...)
+		main()
+		os.Exit(0)
+	}
+	for _, c := range []struct {
+		args     string
+		imported bool
+	}{
+		{"--version", false},
+		{"--help", false},
+		{"foo", false},
+		{"history --cleer", false},
+		{"notify --bogus", false},
+		{"history", true}, // proves the check can fail
+	} {
+		t.Run(c.args, func(t *testing.T) {
+			home, _ := fixtureHome(t)
+			t.Setenv("DSCAN_NO_HISTORY", "")
+			dir := filepath.Dir(desktopSettingsPaths(runtime.GOOS, home, "")[0])
+			old := filepath.Join(dir, "history.json")
+			if err := os.MkdirAll(dir, 0o755); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(old, []byte(`[{"at":100,"freed":10,"items":2,"tab":"cleanup"}]`), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestModesThatDoNotUseHistoryLeaveItAlone$")
+			cmd.Env = append(os.Environ(), "DSCAN_TEST_MODE_ARGS="+c.args)
+			cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // no TTY for the TUI
+			out, _ := cmd.CombinedOutput()
+			if ctx.Err() != nil {
+				t.Fatalf("timed out: %s", out)
+			}
+			_, err := os.Stat(old)
+			if imported := os.IsNotExist(err); imported != c.imported {
+				t.Errorf("imported = %v, want %v: %s", imported, c.imported, out)
+			}
+		})
 	}
 }
 

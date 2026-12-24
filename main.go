@@ -49,15 +49,13 @@ func isNotifyMode(args []string) bool { return len(args) > 1 && args[1] == "noti
 
 func isHistoryMode(args []string) bool { return len(args) > 1 && args[1] == "history" }
 
-// recordScan stores a snapshot of a finished cleanup scan and returns it. It is
-// stamped with the time the scan started.
-func recordScan(hist *history.Store, items []rules.Item, source, home string, started time.Time) history.Scan {
-	sc := newCleanupScan(items, source, home, started)
-	_ = hist.RecordScan(sc)
-	return sc
-}
+// openHistory opens the shared history store. Only the modes that use history
+// call it: opening also imports the desktop app's old log.
+func openHistory() *history.Store { return history.Open(history.DefaultDir()) }
 
-// newCleanupScan builds the snapshot of a cleanup scan without storing it.
+// newCleanupScan builds the snapshot of a finished cleanup scan, stamped with
+// the time the scan started. It stores nothing: writing takes the history lock,
+// so callers do that after any clean.
 func newCleanupScan(items []rules.Item, source, home string, started time.Time) history.Scan {
 	d, _ := engine.DiskUsage(home)
 	return history.NewScan(items, source, "cleanup", "", d.Free, d.Total, started)
@@ -79,6 +77,9 @@ func recordClean(hist *history.Store, res clean.Result, source string, dry bool,
 func runHistory(w io.Writer, hist *history.Store, wipe bool, now time.Time) error {
 	if hist == nil {
 		fmt.Fprintln(w, "History is off (DSCAN_NO_HISTORY is set, or no config directory was found).")
+		if wipe {
+			fmt.Fprintln(w, "The log was not cleared.")
+		}
 		return nil
 	}
 	if wipe {
@@ -367,8 +368,9 @@ func notifyMessage(f notifyFacts) string {
 }
 
 // runNotifyArgs parses `dscan notify ...`. Anything it does not understand may
-// have been meant to protect folders, so it never auto-cleans then.
-func runNotifyArgs(args []string, hist *history.Store) {
+// have been meant to protect folders, so it never auto-cleans then. The history
+// store is opened only once the arguments are accepted.
+func runNotifyArgs(args []string, open func() *history.Store) {
 	fs := flag.NewFlagSet("notify", flag.ContinueOnError)
 	fs.SetOutput(io.Discard) // the error is printed below
 	autoClean := fs.Bool("clean", false, "")
@@ -389,11 +391,13 @@ func runNotifyArgs(args []string, hist *history.Store) {
 		notify.Notify("dscan", notifyMessage(notifyFacts{skipped: true}))
 		return
 	}
-	runNotify(*autoClean, *settings, given, *noSettings, hist)
+	runNotify(*autoClean, *settings, given, *noSettings, open())
 }
 
 // runYes is the non-interactive mode: clean the regenerable SAFE items. It
-// refuses to scan or clean when the excluded folders are unknown.
+// refuses to scan or clean when the excluded folders are unknown. History is
+// written last, so a stuck holder of its lock delays neither the clean nor the
+// result.
 func runYes(home string, system, dryRun bool, settingsPath string, settingsGiven, noSettings bool, hist *history.Store) error {
 	excludes, err := cliExcludes(home, settingsPath, settingsGiven, noSettings)
 	if errors.Is(err, errNoHome) {
@@ -404,18 +408,37 @@ func runYes(home string, system, dryRun bool, settingsPath string, settingsGiven
 	}
 	started := time.Now()
 	items := engine.ScanAll(runtime.GOOS, home, system, nil, nil, excludes)
-	recordScan(hist, items, "cli", home, started)
+	snap := newCleanupScan(items, "cli", home, started)
 	res := clean.Run(engine.AutoSafeSelection(items), clean.Options{DryRun: dryRun})
-	recordClean(hist, res, "cli", dryRun, time.Now())
+	finished := time.Now()
 	report(res, dryRun)
+	_ = hist.RecordScan(snap)
+	recordClean(hist, res, "cli", dryRun, finished)
 	return nil
 }
 
+// scanForChecklist scans for the interactive checklist. If the excluded folders
+// are unknown it warns and returns no snapshot: the scan may cover one of them,
+// and nothing from it may be stored.
+func scanForChecklist(home string, system bool, settingsPath string, settingsGiven, noSettings bool) (items []rules.Item, snap *history.Scan, warning string) {
+	excludes, err := cliExcludes(home, settingsPath, settingsGiven, noSettings)
+	if err != nil {
+		warning = "WARNING: excluded folders unknown, protected folders may be listed: " + err.Error()
+		fmt.Fprintln(os.Stderr, "dscan:", warning)
+	}
+	started := time.Now()
+	items = engine.ScanAll(runtime.GOOS, home, system, nil, nil, excludes)
+	if err != nil {
+		return items, nil, warning
+	}
+	sc := newCleanupScan(items, "cli", home, started)
+	return items, &sc, ""
+}
+
 func main() {
-	hist := history.Open(history.DefaultDir())
 	if isServeMode(os.Args) {
 		home, _ := os.UserHomeDir()
-		if err := serve.Run(os.Stdin, os.Stdout, runtime.GOOS, home, hist); err != nil {
+		if err := serve.Run(os.Stdin, os.Stdout, runtime.GOOS, home, openHistory()); err != nil {
 			fmt.Fprintln(os.Stderr, "serve error:", err)
 			os.Exit(1)
 		}
@@ -423,7 +446,7 @@ func main() {
 	}
 
 	if isNotifyMode(os.Args) {
-		runNotifyArgs(os.Args, hist)
+		runNotifyArgs(os.Args, openHistory)
 		return
 	}
 
@@ -438,7 +461,7 @@ func main() {
 			fmt.Fprintf(os.Stderr, "dscan: unexpected argument %q\n", bad)
 			os.Exit(2)
 		}
-		if err := runHistory(os.Stdout, hist, wipe, time.Now()); err != nil {
+		if err := runHistory(os.Stdout, openHistory(), wipe, time.Now()); err != nil {
 			fmt.Fprintln(os.Stderr, "dscan:", err)
 			os.Exit(1)
 		}
@@ -463,38 +486,41 @@ func main() {
 	// Non-interactive mode: clean the regenerable SAFE items and exit. Useful
 	// for scripts/CI and any context without a TTY.
 	if *flagYes {
-		if err := runYes(home, *flagSystem, *flagDryRun, *flagSettings, settingsGiven, *flagNoSettings, hist); err != nil {
+		if err := runYes(home, *flagSystem, *flagDryRun, *flagSettings, settingsGiven, *flagNoSettings, openHistory()); err != nil {
 			fmt.Fprintln(os.Stderr, "dscan:", err)
 			os.Exit(1)
 		}
 		return
 	}
 
-	excludes, err := cliExcludes(home, *flagSettings, settingsGiven, *flagNoSettings)
-	var warning string
-	if err != nil {
-		warning = "WARNING: excluded folders unknown, protected folders may be listed: " + err.Error()
-		fmt.Fprintln(os.Stderr, "dscan:", warning)
-	}
-	started := time.Now()
-	items := engine.ScanAll(runtime.GOOS, home, *flagSystem, nil, nil, excludes)
-	recordScan(hist, items, "cli", home, started)
-
+	items, snap, warning := scanForChecklist(home, *flagSystem, *flagSettings, settingsGiven, *flagNoSettings)
 	m := newProgram(items)
 	m.warning = warning
-	prog := tea.NewProgram(m)
-	final, err := prog.Run()
+	final, err := tea.NewProgram(m).Run()
+
+	// History is opened and written only after the clean and its report.
+	recordSnapshot := func() *history.Store {
+		hist := openHistory()
+		// A checklist left open for a day must not displace newer scans.
+		if snap != nil && time.Now().Unix()-snap.At < 86400 {
+			_ = hist.RecordScan(*snap)
+		}
+		return hist
+	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "error:", err)
+		recordSnapshot()
 		os.Exit(1)
 	}
 	pm := final.(*programModel)
 	if !pm.confirmed {
+		recordSnapshot()
 		return
 	}
 	res := clean.Run(pm.model.Selected(), clean.Options{DryRun: *flagDryRun})
-	recordClean(hist, res, "cli", *flagDryRun, time.Now())
+	finished := time.Now()
 	report(res, *flagDryRun)
+	recordClean(recordSnapshot(), res, "cli", *flagDryRun, finished)
 }
 
 func report(res clean.Result, dry bool) {
