@@ -470,7 +470,7 @@ func printSummary(stdout, stderr io.Writer, res clean.Result, dry bool) {
 		verb, humized(res.FreedBytesOrPlanned(dry)), len(res.Actions), len(res.Skipped))
 	for _, a := range res.Actions {
 		if a.Err != nil {
-			fmt.Fprintf(stderr, "  ! %s: %v\n", a.Item.Label, a.Err)
+			fmt.Fprintln(stderr, printable(fmt.Sprintf("  ! %s: %v", a.Item.Label, a.Err)))
 		}
 	}
 }

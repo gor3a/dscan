@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"flag"
 	"io"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gor3a/disk-scan/internal/clean"
 	"github.com/gor3a/disk-scan/internal/engine"
 	"github.com/gor3a/disk-scan/internal/history"
 	"github.com/gor3a/disk-scan/internal/rules"
@@ -655,5 +657,16 @@ func TestListingSanitisesNames(t *testing.T) {
 	c.writeJSON(s, nil)
 	if doc := c.jsonOut(t); doc.Items[0].Label != name {
 		t.Errorf("json label = %q", doc.Items[0].Label)
+	}
+}
+
+func TestPrintSummarySanitisesNames(t *testing.T) {
+	const name = "a\x1b[2J\nb\u202ec"
+	var out, errOut bytes.Buffer
+	printSummary(&out, &errOut, clean.Result{Actions: []clean.Action{
+		{Item: rules.Item{Label: name}, Err: errors.New("remove /x/" + name + ": denied")},
+	}}, false)
+	if want := "  ! a?[2J?b?c: remove /x/a?[2J?b?c: denied\n"; errOut.String() != want {
+		t.Errorf("stderr = %q, want %q", errOut.String(), want)
 	}
 }
