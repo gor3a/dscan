@@ -24,15 +24,39 @@ describe('schedule', () => {
     const p = plistContent('/x/dscan', false, 'daily', '/Users/a & b/<x>/settings.json')
     expect(p).toContain('<string>/Users/a &amp; b/&lt;x&gt;/settings.json</string>')
   })
+  it('plist XML-escapes the bin path', () => {
+    const p = plistContent('/Users/a & b/<x>/dscan', false, 'daily', '/u/settings.json')
+    expect(p).toContain('<string>/Users/a &amp; b/&lt;x&gt;/dscan</string>')
+  })
+  // Executable token: specifiers apply, environment substitution does not.
+  it.each([
+    ['a space', '/home/a b/dscan', '"/home/a b/dscan"'],
+    ['%', '/home/100%/dscan', '"/home/100%%/dscan"'],
+    ['$', '/home/$HOME/${X}/dscan', '"/home/$HOME/${X}/dscan"'],
+  ])('systemd quotes a bin path with %s', (_, bin, want) => {
+    const u = systemdUnits(bin, false, 'daily', '/u/settings.json')
+    expect(u.service).toContain(`ExecStart=${want} notify --settings`)
+  })
+  // systemd refuses quotes, backslashes and globs in the executable path, so
+  // such a path is passed to env as an ordinary (escaped) argument.
+  it.each([
+    ['"', '/a/"q"/$x/dscan', '"/a/\\"q\\"/$$x/dscan"'],
+    ["'", "/a/o'b/dscan", `"/a/o'b/dscan"`],
+    ['\\', '/a/b\\c/dscan', '"/a/b\\\\c/dscan"'],
+    ['[', '/a/[1]/dscan', '"/a/[1]/dscan"'],
+  ])('systemd runs a bin path with %s through env', (_, bin, want) => {
+    const u = systemdUnits(bin, false, 'daily', '/u/settings.json')
+    expect(u.service).toContain(`ExecStart=/usr/bin/env ${want} notify --settings`)
+  })
   it('systemd quotes and escapes the settings path', () => {
     const u = systemdUnits('/x/dscan', false, 'daily', '/Users/a & b/100%/settings.json')
-    expect(u.service).toContain('ExecStart=/x/dscan notify --settings "/Users/a & b/100%%/settings.json"')
+    expect(u.service).toContain('ExecStart="/x/dscan" notify --settings "/Users/a & b/100%%/settings.json"')
     const q = systemdUnits('/x/dscan', false, 'daily', '/a/"q"\\z.json')
     expect(q.service).toContain('--settings "/a/\\"q\\"\\\\z.json"')
   })
   it('systemd units carry ExecStart + OnCalendar', () => {
     const u = systemdUnits('/x/dscan', true, 'weekly', '/u/settings.json')
-    expect(u.service).toContain('ExecStart=/x/dscan notify --clean --settings "/u/settings.json"')
+    expect(u.service).toContain('ExecStart="/x/dscan" notify --clean --settings "/u/settings.json"')
     expect(u.timer).toContain('OnCalendar=Mon *-*-* 11:00:00')
   })
   it('systemd escapes $ so it is not expanded', () => {

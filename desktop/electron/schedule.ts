@@ -49,6 +49,12 @@ const xmlEscape = (v: string) => v.replace(/&/g, '&amp;').replace(/</g, '&lt;').
 const systemdQuote = (v: string) =>
   `"${v.replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/%/g, '%%').replace(/\$/g, '$$$$')}"`
 
+// The ExecStart executable differs from an argument: % is still doubled, but $
+// is taken literally, and systemd refuses quotes, backslashes and glob
+// characters in it. Such a path goes through env as an ordinary argument.
+const systemdExec = (v: string) =>
+  /["'\\*?[]/.test(v) ? `/usr/bin/env ${systemdQuote(v)}` : `"${v.replace(/%/g, '%%')}"`
+
 export function plistContent(
   binPath: string,
   autoClean: boolean,
@@ -65,7 +71,7 @@ export function plistContent(
 <plist version="1.0"><dict>
   <key>Label</key><string>${LABEL}</string>
   <key>ProgramArguments</key><array>
-    <string>${binPath}</string>
+    <string>${xmlEscape(binPath)}</string>
     <string>notify</string>${cleanArg}
     <string>--settings</string>
     <string>${xmlEscape(settingsPath)}</string>
@@ -88,7 +94,7 @@ export function systemdUnits(
 Description=dscan scheduled scan
 [Service]
 Type=oneshot
-ExecStart=${binPath} notify${cleanArg} --settings ${systemdQuote(settingsPath)}
+ExecStart=${systemdExec(binPath)} notify${cleanArg} --settings ${systemdQuote(settingsPath)}
 `,
     timer: `[Unit]
 Description=dscan scheduled scan timer
