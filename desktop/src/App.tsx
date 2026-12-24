@@ -154,7 +154,12 @@ export default function App() {
   }, [settingsLoaded, s.settings.schedule, s.settings.scheduleAutoClean])
 
   const excludes = useMemo(() => s.settings.excludes ?? [], [s.settings.excludes])
-  const cleanupRegrowth = useMemo(() => visibleRegrowth(s.history, excludes, 'cleanup'), [s.history, excludes])
+  // Until the excludes are known, regrowth could name an excluded folder.
+  const history = useMemo(
+    () => (settingsLoaded ? s.history : { ...s.history, regrowth: { bytes: 0 } }),
+    [s.history, settingsLoaded],
+  )
+  const cleanupRegrowth = useMemo(() => visibleRegrowth(history, excludes, 'cleanup'), [history, excludes])
 
   const scanCleanup = () => {
     touched.current.cleanup = false
@@ -162,12 +167,14 @@ export default function App() {
     window.dscan.send({ cmd: 'scan', kind: 'caches', excludes })
   }
   const scanProjects = (root: string) => {
+    if (!settingsLoaded) return // the excludes are not known yet
     touched.current.projects = false
     projectsRoot.current = root
     dispatch({ type: 'startScan', tab: 'projects' })
     window.dscan.send({ cmd: 'scan', kind: 'projects', root: root === '~' ? '' : root, excludes })
   }
   const scanMap = (root: string) => {
+    if (!settingsLoaded) return // the excludes are not known yet
     mapRoot.current = root
     dispatch({ type: 'startScan', tab: 'map' })
     window.dscan.send({ cmd: 'map', root: root === '~' ? '' : root, excludes })
@@ -548,7 +555,7 @@ export default function App() {
         <ToolchainsView items={items} selection={t.selection} onToggle={onToggle} />
       ) : s.tab === 'history' ? (
         <HistoryView
-          history={s.history}
+          history={history}
           excludes={excludes}
           onReveal={(p) => window.dscan.reveal(p)}
           onClear={() => window.dscan.send({ cmd: 'historyClear' })}

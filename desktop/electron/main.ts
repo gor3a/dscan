@@ -287,6 +287,9 @@ ipcMain.handle('dscan:uninstall', async () => {
     return { ok: false, reason: 'managed' as const } // e.g. .deb — needs the package manager
   }
 
+  // A scan finishing after this would write its history and recreate userData.
+  sidecar?.stop()
+  sidecar = null // later requests are dropped, not written to a dead process
   for (const p of paths) if (existsSync(p)) await shell.trashItem(p).catch(() => {})
   if (existsSync(appPath)) await shell.trashItem(appPath).catch(() => {})
   setTimeout(() => app.quit(), 200)

@@ -643,14 +643,62 @@ describe('App history', () => {
       },
     })
     act(() => emit({ event: 'history', history: regrown('projects') }))
-    expect(screen.queryByRole('status')).not.toBeInTheDocument() // projects regrowth is not a Clean up matter
+    expect(screen.queryByText(/has grown back/)).not.toBeInTheDocument() // projects regrowth is not a Clean up matter
 
     act(() => emit({ event: 'history', history: regrown('cleanup') }))
-    expect(screen.getByRole('status')).toHaveTextContent('2.0 GB has grown back since you last cleaned — npm cache')
+    expect(screen.getByText('2.0 GB has grown back since you cleaned — npm cache')).toBeInTheDocument()
 
+    send.mockClear()
     fireEvent.click(screen.getByRole('button', { name: 'Details' }))
     expect(screen.getByRole('region', { name: 'History' })).toBeInTheDocument()
-    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+    expect(screen.queryByText(/has grown back/)).not.toBeInTheDocument()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  const grown = (path: string, label: string) => ({
+    path, label, kind: 'cleanup' as const, cleanedAt: NOW - 86400, cleanedBytes: 1024 ** 3, bytes: 1024 ** 3,
+  })
+  const twoGrown = {
+    freed: 1,
+    trashed: 0,
+    cleans: 1,
+    months: [],
+    regrowth: { bytes: 2 * 1024 ** 3, asOf: NOW, items: [grown('/skip/a', 'skipped row'), grown('/h/.npm', 'npm cache')] },
+  }
+
+  it('leaves excluded folders out of the banner', async () => {
+    window.dscan.getSettings = () =>
+      Promise.resolve({ staleDays: 30, excludes: ['/skip'] }) as ReturnType<typeof window.dscan.getSettings>
+    render(<App />)
+    await act(async () => {})
+    act(() => emit({ event: 'history', history: twoGrown }))
+    expect(screen.getByText('1.0 GB has grown back since you cleaned — npm cache')).toBeInTheDocument()
+  })
+
+  it('shows no regrowth while the excludes are unknown', async () => {
+    window.dscan.getSettings = () => Promise.reject(new Error('boom'))
+    render(<App />)
+    await act(async () => {})
+    act(() => emit({ event: 'history', history: twoGrown }))
+    expect(screen.queryByText(/has grown back/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /freed all time/ }))
+    expect(screen.getByRole('region', { name: 'History' })).toBeInTheDocument()
+    expect(screen.queryByText('skipped row')).not.toBeInTheDocument()
+  })
+})
+
+describe('App without settings', () => {
+  it.each(['Projects', 'Map'])('%s: picking a folder scans nothing, the excludes are unknown', async (tab) => {
+    window.dscan.getSettings = () => Promise.reject(new Error('boom'))
+    window.dscan.pickFolder = vi.fn(() => Promise.resolve('/picked'))
+    render(<App />)
+    await act(async () => {})
+    fireEvent.click(screen.getByRole('button', { name: tab }))
+    send.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: /change/i }))
+    await act(async () => {})
+    expect(window.dscan.pickFolder).toHaveBeenCalledOnce()
+    expect(send).not.toHaveBeenCalled()
   })
 })
 

@@ -46,10 +46,11 @@ export function cleanAmount(c: { freed: number; trashed: number }): string {
   return 'nothing freed'
 }
 
-export function outcome(i: HistoryCleanItem): 'failed' | 'to Trash' | 'ran' | 'deleted' {
+export function outcome(i: HistoryCleanItem): 'failed' | 'to Trash' | 'ran' | 'partly deleted' | 'deleted' {
   if (i.err) return 'failed'
   if (i.method === 'trash') return 'to Trash'
   if (i.method === 'command') return 'ran'
+  if ((i.left ?? 0) > 0) return 'partly deleted'
   return 'deleted'
 }
 

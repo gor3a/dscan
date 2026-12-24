@@ -78,5 +78,7 @@ describe('labels', () => {
     expect(outcome({ label: 'a', bytes: 1, method: 'trash' })).toBe('to Trash')
     expect(outcome({ label: 'a', bytes: 1, method: 'command' })).toBe('ran')
     expect(outcome({ label: 'a', bytes: 1, method: 'remove', err: 'busy' })).toBe('failed')
+    expect(outcome({ label: 'a', bytes: 9, method: 'remove', left: 4 })).toBe('partly deleted')
+    expect(outcome({ label: 'a', bytes: 9, method: 'remove', left: 0 })).toBe('deleted')
   })
 })

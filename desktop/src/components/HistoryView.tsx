@@ -26,7 +26,7 @@ function FreeSpace({ points }: { points: HistoryDiskPoint[] }) {
           <polyline points={path} fill="none" stroke="var(--accent)" strokeWidth="2" strokeLinejoin="round" />
         </svg>
         <span className="text-[12.5px] text-ink-soft tnum">
-          {humanBytes(last.free)} free of {humanBytes(last.total)}
+          {humanBytes(last.free)} free of {humanBytes(last.total)} as of the scan on {day(last.at)}
         </span>
       </div>
     </>
@@ -53,7 +53,7 @@ function CleanDetail({ clean }: { clean: HistoryClean }) {
               {i.err}
             </span>
           )}
-          <span className={`w-14 shrink-0 text-right ${i.err ? 'text-review' : 'text-ink-soft'}`} title={i.err}>
+          <span className={`w-20 shrink-0 text-right ${i.err ? 'text-review' : 'text-ink-soft'}`} title={i.err}>
             {outcome(i)}
           </span>
         </div>
@@ -61,6 +61,22 @@ function CleanDetail({ clean }: { clean: HistoryClean }) {
       {more > 0 && <p className="pt-1 text-[12px] text-ink-soft">and {more} more</p>}
     </div>
   )
+}
+
+// One key per clean. Two cleans of the same second can look identical, so
+// repeats are numbered, from the oldest up: a new clean is prepended while the
+// view is open and must not shift the others.
+function cleanKeys(recent: HistoryClean[]): string[] {
+  const seen = new Map<string, number>()
+  return recent
+    .map((c) => `${c.at}-${c.source}-${c.tab}-${c.count}`)
+    .reverse()
+    .map((base) => {
+      const n = seen.get(base) ?? 0
+      seen.set(base, n + 1)
+      return `${base}-${n}`
+    })
+    .reverse()
 }
 
 export function HistoryView({
@@ -79,7 +95,11 @@ export function HistoryView({
   const months = history.months ?? []
   const disk = history.disk ?? []
   const recent = history.recent ?? []
+  const keys = cleanKeys(recent)
   const regrown = visibleRegrowth(history, excludes)
+  // The engine lists only the largest rows but totals them all.
+  const listed = (history.regrowth.items ?? []).reduce((n, i) => n + i.bytes, 0)
+  const cut = history.regrowth.bytes > listed
 
   if (history.cleans === 0 && disk.length === 0 && regrown.items.length === 0) {
     return (
@@ -134,6 +154,7 @@ export function HistoryView({
             <span>GROWN BACK</span>
             <span className="font-normal normal-case tracking-normal text-ink-soft/80">
               {humanBytes(regrown.bytes)} since you cleaned
+              {cut && ` · largest ${regrown.items.length} shown`}
             </span>
           </div>
           <div className="rounded-xl border border-line bg-surface px-3 py-1.5">
@@ -171,9 +192,8 @@ export function HistoryView({
       {recent.length > 0 && (
         <>
           <div className={HEAD}>CLEANS</div>
-          {recent.map((c) => {
-            // Not the index: a new clean is prepended while the view is open.
-            const key = `${c.at}-${c.source}-${c.tab}-${c.count}`
+          {recent.map((c, i) => {
+            const key = keys[i]
             return (
               <div key={key} className="mb-1.5 rounded-xl border border-line bg-surface">
                 <button

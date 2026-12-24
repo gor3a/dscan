@@ -110,6 +110,39 @@ describe('HistoryView', () => {
     expect(within(section).getByText('3.0 GB since you cleaned')).toBeInTheDocument()
   })
 
+  it('says when only the largest grown-back rows are listed', () => {
+    const h = summary()
+    setup({ ...h, regrowth: { ...h.regrowth, bytes: 9 * GB } }) // the engine lists 5 of these 9 GB
+    expect(screen.getByText('9.0 GB since you cleaned · largest 2 shown')).toBeInTheDocument()
+  })
+
+  it('dates the free space, which a later clean does not change', () => {
+    const h = summary()
+    setup({ ...h, disk: [h.disk![0], { ...h.disk![1], at: new Date(2020, 10, 3, 12).getTime() / 1000 }] })
+    expect(screen.getByText('120.0 GB free of 500.0 GB as of the scan on Nov 3, 2020')).toBeInTheDocument()
+  })
+
+  it('tells apart cleans made in the same second', () => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const h = summary()
+    const twin = (label: string) => ({
+      at: NOW, source: 'desktop' as const, tab: 'map', freed: 0, trashed: GB, count: 1,
+      items: [{ path: `/h/${label}`, label, bytes: GB, tier: 'REVIEW' as const, method: 'trash' as const }],
+    })
+    const view = (recent: HistorySummary['recent']) => (
+      <HistoryView history={{ ...h, recent }} excludes={[]} onReveal={() => {}} onClear={() => {}} />
+    )
+    const { rerender } = render(view([twin('second'), twin('first')]))
+    const rows = () => screen.getAllByRole('button', { name: /App.*Map.*1 item/ })
+    fireEvent.click(rows()[1])
+    expect(screen.getByText('first')).toBeInTheDocument()
+    expect(screen.queryByText('second')).not.toBeInTheDocument()
+    rerender(view([twin('third'), twin('second'), twin('first')]))
+    expect(rows().map((r) => r.getAttribute('aria-expanded'))).toEqual(['false', 'false', 'true'])
+    expect(errors).not.toHaveBeenCalled() // no duplicate keys
+    errors.mockRestore()
+  })
+
   it('omits the grown-back section when nothing grew back', () => {
     setup(summary({ regrowth: { bytes: 0 } }))
     expect(screen.queryByRole('group', { name: 'Grown back' })).not.toBeInTheDocument()
