@@ -61,9 +61,20 @@ func TestTopNKeepsRowCoveringExcludeAsProtected(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	other := filepath.Join(root, "Other")
+	if err := os.MkdirAll(other, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(other, "f"), make([]byte, 100), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
 	got := TopNLargestCancel(root, 20, nil, nil, []string{mine})
-	if len(got) != 1 || got[0].Path != big || got[0].Bytes == 0 {
-		t.Fatalf("expected the Documents row, got %+v", got)
+	if len(got) != 2 || got[0].Path != big || got[0].Bytes == 0 {
+		t.Fatalf("expected the Documents and Other rows, got %+v", got)
+	}
+	if got[1].Path != other || got[1].Tier != rules.Review {
+		t.Fatalf("a sibling without an exclude stays REVIEW: %+v", got[1])
 	}
 	if got[0].Tier != rules.Keep || got[0].Selectable() {
 		t.Fatalf("row covering an exclude must be protected: %+v", got[0])
@@ -74,7 +85,7 @@ func TestTopNKeepsRowCoveringExcludeAsProtected(t *testing.T) {
 	if plain := TopNLargestCancel(root, 20, nil, nil, nil); plain[0].Tier != rules.Review || plain[0].Reason() != "" {
 		t.Fatalf("control: without the exclude the row is REVIEW with no reason: %+v", plain[0])
 	}
-	if ex := TopNLargestCancel(root, 20, nil, nil, []string{big}); len(ex) != 0 {
+	if ex := TopNLargestCancel(root, 20, nil, nil, []string{big}); len(ex) != 1 || ex[0].Path != other {
 		t.Fatalf("an excluded row itself stays hidden: %+v", ex)
 	}
 }

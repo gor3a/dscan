@@ -104,9 +104,9 @@ export default function App() {
       setPlatform(i.platform)
     })
     window.dscan.getSettings().then((set) => {
+      if (set.lastProjectRoot) projectsRoot.current = set.lastProjectRoot
       dispatch({ type: 'setSettings', settings: set })
       setSettingsLoaded(true)
-      if (set.lastProjectRoot) projectsRoot.current = set.lastProjectRoot
     })
     window.dscan
       .getHistory()
@@ -188,6 +188,7 @@ export default function App() {
           ? false
           : activeTab(s).scanning
   const reloadCurrent = () => {
+    if (!settingsLoaded) return // the excludes are not known yet
     if (s.tab === 'cleanup') scanCleanup()
     else if (s.tab === 'projects') scanProjects(projectsRoot.current)
     else if (s.tab === 'toolchains') scanToolchains()
@@ -224,16 +225,18 @@ export default function App() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.tab, currentScanning, showApps, s.modal])
+  }, [s.tab, currentScanning, showApps, s.modal, excludes, settingsLoaded])
 
+  // Scans wait for the settings: one sent earlier would carry no excludes.
   useEffect(() => {
-    if (startedCleanup.current) return
+    if (!settingsLoaded || startedCleanup.current) return
     startedCleanup.current = true
     scanCleanup()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [settingsLoaded])
 
   useEffect(() => {
+    if (!settingsLoaded) return
     if (s.tab === 'projects' && !startedProjects.current) {
       startedProjects.current = true
       scanProjects(projectsRoot.current)
@@ -247,7 +250,7 @@ export default function App() {
       scanToolchains()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.tab])
+  }, [s.tab, settingsLoaded])
 
   const t = activeTab(s)
   const items = useMemo(
@@ -270,8 +273,12 @@ export default function App() {
   const prevExcludes = useRef(excludes)
   useEffect(() => {
     if (prevExcludes.current === excludes) return
+    const removed = prevExcludes.current.some((e) => !excludes.includes(e))
     prevExcludes.current = excludes
     if (s.cleanPlan) dispatch({ type: 'closePlan' })
+    // Cached rows were scanned around the old excludes: without a rescan an
+    // unprotected folder stays locked and hidden ones stay missing.
+    if (removed) scanCleanup()
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [excludes])
   const setSelection = (sel: Set<string>) => dispatch({ type: 'setSelection', selection: sel })

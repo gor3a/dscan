@@ -381,3 +381,36 @@ describe('App cleanup clean path with excludes', () => {
     expect(req.ids).toEqual(['/h/.pip'])
   })
 })
+
+describe('App scans and excludes', () => {
+  const scans = () => send.mock.calls.map((c) => c[0]).filter((r) => r.cmd === 'scan')
+
+  it('waits for settings before the first scan, so it carries the excludes', async () => {
+    let resolve: (v: unknown) => void = () => {}
+    const pending = new Promise((r) => (resolve = r))
+    Object.assign(window.dscan, { getSettings: () => pending })
+    render(<App />)
+    await act(async () => {})
+    fireEvent.click(screen.getByRole('button', { name: 'Projects' }))
+    expect(scans()).toEqual([])
+
+    await act(async () => resolve({ staleDays: 30, excludes: ['/h/keep'] }))
+    expect(scans().map((r) => [r.kind, r.excludes])).toEqual([
+      ['caches', ['/h/keep']],
+      ['projects', ['/h/keep']],
+    ])
+  })
+
+  it('rescans cleanup once when an exclude is removed', async () => {
+    Object.assign(window.dscan, {
+      getSettings: () => Promise.resolve({ staleDays: 30, excludes: ['/h/keep', '/h/other'] }),
+    })
+    render(<App />)
+    await act(async () => {})
+    send.mockClear()
+
+    fireEvent.keyDown(window, { key: ',', metaKey: true })
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0])
+    expect(scans()).toEqual([{ cmd: 'scan', kind: 'caches', excludes: ['/h/other'] }])
+  })
+})

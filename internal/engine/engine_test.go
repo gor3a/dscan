@@ -59,11 +59,15 @@ func TestScanAllDropsItemCoveringExclude(t *testing.T) {
 	ex := []string{filepath.Join(npm, "_cacache", "keep")}
 
 	got := ScanAll("linux", home, false, nil, nil, ex)
-	// The catalog row is dropped; only a protected large-folder row may name it.
+	// The catalog row is dropped; a protected large-folder row takes its place.
+	var rows []rules.Item
 	for _, it := range got {
-		if it.Path == npm && (it.Source == rules.CatalogSource || it.Selectable()) {
-			t.Fatalf("item covering an exclude must not be offered: %+v", it)
+		if it.Path == npm {
+			rows = append(rows, it)
 		}
+	}
+	if len(rows) != 1 || rows[0].Source != rules.Heuristic || rows[0].Tier != rules.Keep {
+		t.Fatalf("want one protected heuristic row for %s, got %+v", npm, rows)
 	}
 	if contains(AutoSafeSelection(got), npm) {
 		t.Fatal("item covering an exclude must not be auto-selected")
@@ -92,14 +96,18 @@ func TestScanAllProtectsLargeFolderCoveringExclude(t *testing.T) {
 	if contains(AutoSafeSelection(got), docs) {
 		t.Fatal("protected row must not be auto-selected")
 	}
-	res := clean.Run(got, clean.Options{})
-	for _, a := range res.Actions {
-		if a.Item.Path == docs {
-			t.Fatalf("clean must refuse the protected row: %+v", a)
+	// Clean only the row under test: got also holds real tool commands (brew
+	// cleanup), which a temp home does not sandbox.
+	var row []rules.Item
+	for _, it := range got {
+		if it.Path == docs {
+			row = append(row, it)
 		}
 	}
-	if len(res.Skipped) != 1 || res.Skipped[0].Path != docs {
-		t.Fatalf("expected the row in Skipped: %+v", res.Skipped)
+	t.Setenv("DSCAN_TRASH_DIR", t.TempDir())
+	res := clean.Run(row, clean.Options{})
+	if len(res.Actions) != 0 || len(res.Skipped) != 1 || res.Skipped[0].Path != docs {
+		t.Fatalf("clean must refuse the protected row: %+v", res)
 	}
 	if _, err := os.Stat(filepath.Join(mine, "blob")); err != nil {
 		t.Fatalf("excluded file must survive: %v", err)
