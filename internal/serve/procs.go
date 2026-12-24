@@ -25,6 +25,14 @@ type lsofTarget struct {
 // when lsof could not be started. The exit code is ignored: lsof exits 1 on
 // permission warnings and when nothing matched, but its output is still valid.
 func lockersOf(ctx context.Context, items []planItem) ([]procInfo, bool) {
+	return lockersExcluding(ctx, items, os.Getpid(), os.Getppid())
+}
+
+// lockersExcluding is lockersOf with the excluded pids made explicit: self and
+// its children are never reported, nor is parent or (when parent > 1) any other
+// child of parent. The sidecar passes its Electron parent; the CLI passes 0 so
+// that the user's shell and the programs started from it are reported.
+func lockersExcluding(ctx context.Context, items []planItem, self, parent int) ([]procInfo, bool) {
 	targets := make([]lsofTarget, 0, len(items))
 	for _, it := range items {
 		p := it.Path
@@ -48,7 +56,7 @@ func lockersOf(ctx context.Context, items []planItem) ([]procInfo, bool) {
 	if err := cmd.Start(); err != nil {
 		return nil, true // lsof missing or not runnable
 	}
-	procs := parseLsof(stdout, targets, os.Getpid(), os.Getppid())
+	procs := parseLsof(stdout, targets, self, parent)
 	_ = cmd.Wait()
 	return procs, false
 }
