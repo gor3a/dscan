@@ -316,6 +316,10 @@ func (e *cliEnv) yesGuard(root string, minAge time.Duration) func(row) (string, 
 	recent := map[string]string{} // by project
 	git := newGitFinder()
 	return func(r row) (string, string) {
+		// lsof may not name such a path, and an unfinished check still cleans.
+		if strings.ContainsFunc(r.item.Path, func(c rune) bool { return c < 0x20 || c == 0x7f }) {
+			return "not-a-project", "its path contains a control character, which --yes leaves alone; clean it from the checklist (dscan projects <folder>)"
+		}
 		if toolInstall(r.item.Path, homes) {
 			return "not-a-project", "it is under a dot folder, Library or an app bundle, which --yes leaves alone; clean it from the checklist (dscan projects <folder>)"
 		}

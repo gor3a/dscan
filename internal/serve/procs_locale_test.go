@@ -5,6 +5,8 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 )
@@ -55,18 +57,25 @@ func TestLsofName(t *testing.T) {
 		"/é":            `/\xc3\xa9`,
 		"/م€":           `/\xd9\x85\xe2\x82\xac`,
 		"/a\\b":         `/a\\b`,
-		"/\b\t\n\f\r":   `/\b\t\n\f\r`,
+		"/\b\f\r":       `/\b\f\r`,
+		"/a\tb":         `/a\tb`,
+		"/a\nb":         `/a\nb`,
 		"/\x01\x0b\x1b": `/^A^K^[`,
 		"/\x1c\x1f":     `/^\^_`,
 		"/\x7f":         `/\x7f`,
 		"/a^Ab":         "/a^Ab",
 	} {
-		if got, sure := lsofName(in); got != want || !sure {
-			t.Errorf("lsofName(%q) = %q, %v; want %q", in, got, sure, want)
+		// Linux prints a memory-mapped name with a tab or newline another way.
+		for goos, wantSure := range map[string]bool{"darwin": true, "linux": !strings.ContainsAny(in, "\t\n")} {
+			if got, sure := lsofName(goos, in); got != want || sure != wantSure {
+				t.Errorf("lsofName(%s, %q) = %q, %v; want %q, %v", goos, in, got, sure, want, wantSure)
+			}
 		}
 	}
-	if _, sure := lsofName("/a\xff"); sure {
-		t.Error("the byte 0xff is printed differently and was never observed")
+	for _, goos := range []string{"darwin", "linux"} {
+		if _, sure := lsofName(goos, "/a\xff"); sure {
+			t.Errorf("%s: the byte 0xff is printed differently", goos)
+		}
 	}
 }
 
@@ -82,7 +91,9 @@ func TestLockersFindsAwkwardNames(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	procs, unavailable := lockersOf(ctx, []planItem{{ID: "a", Path: nm}})
-	if _, ok := findProc(procs, sleeper); !ok || unavailable {
+	// The name holds a tab and a newline: on Linux the match is returned, but the
+	// check does not count as complete.
+	if _, ok := findProc(procs, sleeper); !ok || unavailable != (runtime.GOOS == "linux") {
 		t.Fatalf("procs=%+v unavailable=%v, want sleeper %d", procs, unavailable, sleeper)
 	}
 }

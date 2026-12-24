@@ -600,3 +600,30 @@ func TestGitFinderAsksOnce(t *testing.T) {
 		t.Errorf("asked %d times", asked)
 	}
 }
+
+// lsof cannot be relied on to name such a path, and a check that could not run
+// still cleans, so --yes leaves it.
+func TestProjectsYesLeavesPathsWithControlCharacters(t *testing.T) {
+	c := newTestCLI(t)
+	w := filepath.Join(c.home, "w")
+	var odd []string
+	for _, name := range []string{"a\tb", "c\nd", "e\x1bf", "g\x7fh"} {
+		odd = append(odd, project(t, filepath.Join(w, name)))
+	}
+	control := project(t, filepath.Join(w, "plain é"))
+	cr := yesJSON(t, c, w)
+	for _, p := range odd {
+		suffix := strings.TrimPrefix(p, w)
+		if !exists(p) || skipReason(cr, suffix) != "not-a-project" {
+			t.Errorf("%q: exists=%v clean=%+v", suffix, exists(p), cr)
+		}
+	}
+	if exists(control) {
+		t.Error("the ordinary project should be cleaned")
+	}
+	got := c.errOut.String()
+	want := "its path contains a control character, which --yes leaves alone; clean it from the checklist (dscan projects <folder>)"
+	if strings.Count(got, want) != len(odd) || strings.ContainsAny(got, "\t\x1b\x7f") || strings.Count(got, "\n") != len(odd) {
+		t.Errorf("stderr = %q", got)
+	}
+}

@@ -8,6 +8,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -42,7 +43,7 @@ func lockersExcluding(ctx context.Context, items []planItem, self, parent int) (
 		if r, err := filepath.EvalSymlinks(p); err == nil {
 			p = r
 		}
-		name, sure := lsofName(filepath.Clean(p))
+		name, sure := lsofName(runtime.GOOS, filepath.Clean(p))
 		unsure = unsure || !sure
 		targets = append(targets, lsofTarget{ID: it.ID, Path: name})
 	}
@@ -75,9 +76,10 @@ func lockersExcluding(ctx context.Context, items []planItem, self, parent int) (
 
 // lsofName renders a path as `lsof -F` prints it in the C locale: bytes above
 // ASCII and DEL as \xNN, backslash doubled, \b \t \n \f \r by letter and other
-// control bytes as ^X. sure is false for 0xff, which lsof prints differently
-// and which could not be observed.
-func lsofName(path string) (name string, sure bool) {
+// control bytes as ^X. sure is false when lsof may print the name another way:
+// for 0xff, and on Linux for a tab or newline, which a memory-mapped file's name
+// does not keep in this form.
+func lsofName(goos, path string) (name string, sure bool) {
 	var b strings.Builder
 	sure = true
 	for i := 0; i < len(path); i++ {
@@ -87,8 +89,10 @@ func lsofName(path string) (name string, sure bool) {
 		case c == '\b':
 			b.WriteString(`\b`)
 		case c == '\t':
+			sure = sure && goos != "linux"
 			b.WriteString(`\t`)
 		case c == '\n':
+			sure = sure && goos != "linux"
 			b.WriteString(`\n`)
 		case c == '\f':
 			b.WriteString(`\f`)
