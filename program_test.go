@@ -114,13 +114,13 @@ func TestListFitsWhenTheTerminalIsTallEnough(t *testing.T) {
 	}
 }
 
-func TestLabelColumnWidensForLongLabelsUpToACap(t *testing.T) {
+func TestLabelColumnWidensForLongLabels(t *testing.T) {
 	m := newProgram([]rules.Item{{Label: strings.Repeat("a", 40), Tier: rules.Safe}})
 	if m.labelWidth != 40 {
 		t.Errorf("labelWidth = %d, want 40", m.labelWidth)
 	}
-	if m = newProgram([]rules.Item{{Label: strings.Repeat("a", 200), Tier: rules.Safe}}); m.labelWidth != 64 {
-		t.Errorf("labelWidth = %d, want the 64 cap", m.labelWidth)
+	if m = newProgram([]rules.Item{{Label: strings.Repeat("a", 200), Tier: rules.Safe}}); m.labelWidth != 200 {
+		t.Errorf("labelWidth = %d, want 200: only the terminal width caps it", m.labelWidth)
 	}
 	if m = newProgram(manyItems(1)); m.labelWidth != 32 {
 		t.Errorf("labelWidth = %d, want the 32 floor", m.labelWidth)
@@ -451,14 +451,17 @@ func TestTinyHeightsAlwaysShowTheCursorRow(t *testing.T) {
 	}
 }
 
-func TestShortTerminalsDropTheWarningBeforeTheHeader(t *testing.T) {
+func TestShortTerminalsKeepTheWarningOverDecoration(t *testing.T) {
 	m := newProgram(manyItems(40))
 	m.warning = "excluded folders unknown"
+	const row, warn = "> [ ] item-000", "excluded folders unknown"
 	for h, want := range map[int][]string{
-		1: {"> [ ] item-000"},
-		2: {"dscan", "> [ ] item-000"},
-		3: {"dscan", "SELECTED", "> [ ] item-000"},
-		5: {"dscan", "SELECTED", "", "> [ ] item-000", "1-1 of 40"},
+		1: {row},
+		2: {row, warn},
+		3: {"dscan", row, warn},
+		4: {"dscan", "SELECTED", row, warn},
+		5: {"dscan", "SELECTED", "", row, warn},
+		6: {"dscan", "SELECTED", "", row, "1-1 of 40", warn},
 	} {
 		m.Update(tea.WindowSizeMsg{Width: 80, Height: h})
 		got := strings.Split(m.View(), "\n")
@@ -473,25 +476,154 @@ func TestShortTerminalsDropTheWarningBeforeTheHeader(t *testing.T) {
 	}
 }
 
-func TestZeroHeightRendersNothingAndActsOnNothing(t *testing.T) {
-	m := newProgram(manyItems(3))
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 0})
-	press(m, " ", "enter", "y")
-	if view := m.View(); view != "" || len(m.model.Selected()) != 0 || m.stage != stageList {
-		t.Fatalf("view %q, selected %+v, stage %d", view, m.model.Selected(), m.stage)
+func TestUnknownSizeShowsTheWholeListAndKeysAct(t *testing.T) {
+	long := "/x/" + strings.Repeat("a", 150) + "/end.bin"
+	items := append([]rules.Item{{Label: long, Bytes: 1024, Tier: rules.Safe}}, manyItems(39)...)
+	for _, size := range []tea.WindowSizeMsg{{}, {Width: 80}, {Height: 15}, {Width: -1, Height: -1}} {
+		m := newProgram(items)
+		m.Update(size)
+		view := m.View()
+		wantRows := 39 // the long row has no "item-"
+		if size.Height > 0 {
+			wantRows = 9
+		}
+		if got := rowCount(view); got != wantRows {
+			t.Fatalf("%+v: %d rows, want %d:\n%s", size, got, wantRows, view)
+		}
+		if size.Width <= 0 && !strings.Contains(view, long) {
+			t.Fatalf("%+v: unknown width must not cut a label:\n%s", size, view)
+		}
+		press(m, " ", "enter")
+		if len(m.model.Selected()) != 1 || m.stage != stageConfirm {
+			t.Fatalf("%+v: keys must act: %+v, stage %d", size, m.model.Selected(), m.stage)
+		}
+	}
+}
+
+func TestTooNarrowTerminalShowsNoRowsAndTogglesNothing(t *testing.T) {
+	for _, w := range []int{1, 2, 20, 29} {
+		m := newProgram(manyItems(3))
+		m.Update(tea.WindowSizeMsg{Width: w, Height: 20})
+		press(m, "down", " ", "enter", "y")
+		view := m.View()
+		if m.cursor != 1 || len(m.model.Selected()) != 0 || m.stage != stageList || m.confirmed {
+			t.Fatalf("width %d: cursor %d, selected %+v, stage %d", w, m.cursor, m.model.Selected(), m.stage)
+		}
+		want := ansi.Truncate("terminal too narrow", w, "…")
+		if strings.Count(view, want) < 1 || rowCount(view) != 0 || strings.Contains(view, "[ ]") {
+			t.Fatalf("width %d:\n%s", w, view)
+		}
+		for _, line := range strings.Split(view, "\n") {
+			if ansi.StringWidth(line) > w {
+				t.Fatalf("width %d: line too wide: %q", w, line)
+			}
+		}
+		if cmd := press(m, "q"); cmd == nil {
+			t.Fatalf("width %d: q must quit", w)
+		}
+		if _, cmd := m.Update(tea.KeyMsg{Type: tea.KeyCtrlC}); cmd == nil {
+			t.Fatalf("width %d: ctrl+c must quit", w)
+		}
 	}
 
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 15})
-	press(m, " ", "enter")
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 0})
-	// On the confirm screen a height of 0 means the size is unknown: the whole
-	// screen is drawn and can be confirmed.
-	if view := m.View(); !strings.Contains(view, "Clean 1 item(s)") || !strings.Contains(view, "press enter/y") {
-		t.Fatalf("view %q", view)
+	m := newProgram(manyItems(3))
+	m.Update(tea.WindowSizeMsg{Width: 30, Height: 20})
+	press(m, " ")
+	view := m.View()
+	if len(m.model.Selected()) != 1 || !strings.Contains(view, "> [x] i") || !strings.Contains(view, "1.0KB  SAFE") || strings.Contains(view, "too narrow") {
+		t.Fatalf("width 30:\n%s", view)
 	}
-	press(m, "y")
-	if !m.confirmed {
-		t.Fatal("unknown size: confirm should work")
+}
+
+func TestLongPathsDifferingInTheFileNameStayDistinct(t *testing.T) {
+	dir := "/Users/someone/" + strings.Repeat("deeply/nested/", 6)
+	a, b := dir+"holiday-video-take-1.mov", dir+"holiday-video-take-2.mov"
+	if len(a) < 120 {
+		t.Fatalf("path is only %d long", len(a))
+	}
+	wide := "/Users/someone/" + strings.Repeat("w", 96) + "/clip.mov" // 120 long
+	m := newProgram([]rules.Item{
+		{Label: a, Bytes: 1024, Tier: rules.Review},
+		{Label: b, Bytes: 1024, Tier: rules.Review},
+		{Label: wide, Bytes: 1024, Tier: rules.Review},
+	})
+	for _, w := range []int{80, 200} {
+		m.Update(tea.WindowSizeMsg{Width: w, Height: 20})
+		lines := strings.Split(m.View(), "\n")
+		first, second := lines[3][2:], lines[4][2:] // without the cursor marker
+		if first == second {
+			t.Errorf("width %d: rows are identical: %q", w, first)
+		}
+		if !strings.Contains(first, "take-1.mov") || !strings.Contains(second, "take-2.mov") {
+			t.Errorf("width %d: file name lost:\n%q\n%q", w, first, second)
+		}
+		if w == 200 && (!strings.Contains(first, a) || !strings.Contains(lines[5], wide)) {
+			t.Errorf("width 200: path not shown whole:\n%s", m.View())
+		}
+		if w == 80 && !strings.Contains(first, "/Users/") {
+			t.Errorf("width 80: head lost: %q", first)
+		}
+	}
+}
+
+func TestTruncateMiddleByDisplayWidth(t *testing.T) {
+	for _, s := range []string{strings.Repeat("界", 40) + "x.mov", "a" + strings.Repeat("界", 40), strings.Repeat("é", 60), "short"} {
+		for w := 5; w <= 90; w++ {
+			got := truncateMiddle(s, w)
+			if ansi.StringWidth(got) > w {
+				t.Fatalf("%q at %d: %q is too wide", s, w, got)
+			}
+			if ansi.StringWidth(s) <= w {
+				if got != s {
+					t.Fatalf("%q at %d: cut although it fits: %q", s, w, got)
+				}
+				continue
+			}
+			head, tail, ok := strings.Cut(got, "…")
+			if !ok || !strings.HasPrefix(s, head) || !strings.HasSuffix(s, tail) || tail == "" {
+				t.Fatalf("%q at %d: %q", s, w, got)
+			}
+		}
+	}
+}
+
+func TestBidiControlsCannotReorderARow(t *testing.T) {
+	m := newProgram([]rules.Item{{Label: "movie\u202egpj.exe\u2066x\u200f", Bytes: 1024, Tier: rules.Safe}})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
+	view := m.View()
+	if strings.ContainsAny(view, "\u202e\u2066\u200f") || !strings.Contains(view, "movie?gpj.exe?x?") {
+		t.Fatalf("view: %q", view)
+	}
+}
+
+func TestSelectionSurvivesConfirmResizeAndScroll(t *testing.T) {
+	m := newProgram(manyItems(40))
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 15})
+	press(m, " ")
+	for range 20 {
+		press(m, "down")
+	}
+	press(m, " ", "enter")
+	for _, size := range []tea.WindowSizeMsg{{Width: 20, Height: 3}, {}, {Width: 120, Height: 9}} {
+		m.Update(size)
+	}
+	press(m, "n")
+	if m.stage != stageList {
+		t.Fatal("n must go back")
+	}
+	for range 15 {
+		press(m, "down")
+	}
+	for range 40 {
+		press(m, "up")
+	}
+	var got []string
+	for _, it := range m.model.Selected() {
+		got = append(got, it.Label)
+	}
+	slices.Sort(got)
+	if !slices.Equal(got, []string{"item-000", "item-020"}) {
+		t.Fatalf("selected = %q", got)
 	}
 }
 

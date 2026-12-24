@@ -29,22 +29,26 @@ const listChrome = 5
 
 // rowFixed is the width of a row besides the label: cursor, checkbox, size,
 // the spaces between them and the longest tier name. minLabel is how far the
-// label shrinks on a narrow terminal.
+// label shrinks on a narrow terminal; below rowFixed+minLabel no row is drawn.
+// unsizedLabel is the widest label column while the width is unknown.
 const (
-	rowFixed = 25
-	minLabel = 5
+	rowFixed     = 25
+	minLabel     = 5
+	unsizedLabel = 64
 )
+
+const tooNarrow = "terminal too narrow"
 
 // List view lines by how long they survive on a short terminal: the lowest
 // goes first. Item rows are never dropped.
 const (
 	keepNewline = iota
 	keepWarningGap
-	keepWarning
 	keepPosition
 	keepBlank
 	keepSelected
 	keepTitle
+	keepWarning // a safety message: outranks everything but the rows
 	keepRow
 )
 
@@ -63,10 +67,9 @@ const tooSmall = "terminal too small to confirm, enlarge the window"
 type programModel struct {
 	model      *tui.Model
 	cursor     int
-	offset     int  // index of the first visible row
-	sized      bool // a WindowSizeMsg arrived; until then show everything
-	width      int  // terminal columns; 0 if unknown
-	height     int  // terminal rows, meaningful once sized
+	offset     int // index of the first visible row
+	width      int // terminal columns; 0 or less if unknown, as some ptys report
+	height     int // terminal rows; 0 or less if unknown
 	labelWidth int
 	stage      stage
 	confirmed  bool
@@ -94,7 +97,7 @@ func newProgram(items []rules.Item) *programModel {
 	for _, it := range items {
 		width = max(width, ansi.StringWidth(printable(it.Label)))
 	}
-	return &programModel{model: tui.New(items), labelWidth: min(width, 64)}
+	return &programModel{model: tui.New(items), labelWidth: width}
 }
 
 func (m *programModel) Init() tea.Cmd { return nil }
@@ -102,7 +105,7 @@ func (m *programModel) Init() tea.Cmd { return nil }
 func (m *programModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	switch msg := msg.(type) {
 	case tea.WindowSizeMsg:
-		m.sized, m.width, m.height = true, msg.Width, msg.Height
+		m.width, m.height = msg.Width, msg.Height
 		m.scroll()
 	case riskMsg:
 		if msg.seq == m.riskSeq && m.stage == stageConfirm {
@@ -120,9 +123,9 @@ func (m *programModel) key(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.stopRisk()
 		return m, tea.Quit // always cancel, never confirm
 	}
-	if m.stage == stageList && m.hidden() {
+	if m.stage == stageList && m.narrow() {
 		switch key.String() {
-		case " ", "enter", "y":
+		case " ", "enter":
 			return m, nil // never act on what is not displayed
 		}
 	}
@@ -194,13 +197,13 @@ func (m *programModel) stopRisk() {
 	m.checking = false
 }
 
-// hidden reports a terminal with no room to draw anything.
-func (m *programModel) hidden() bool { return m.sized && m.height <= 0 }
+// narrow reports a terminal known to be too narrow to draw a row.
+func (m *programModel) narrow() bool { return m.width > 0 && m.width < rowFixed+minLabel }
 
 // visible is how many item rows fit on screen.
 func (m *programModel) visible() int {
 	n := len(m.model.Items())
-	if !m.sized {
+	if m.height <= 0 {
 		return n
 	}
 	rows := m.height - listChrome
@@ -232,9 +235,6 @@ func (m *programModel) View() string {
 		view, _ := m.confirmView()
 		return view
 	}
-	if m.hidden() {
-		return ""
-	}
 	return m.listView()
 }
 
@@ -248,13 +248,17 @@ func (m *programModel) listView() string {
 		{"SELECTED: " + humized(m.model.SelectedBytes()), keepSelected},
 		{"", keepBlank},
 	}
-	labelWidth := m.labelWidth
+	labelWidth := min(m.labelWidth, unsizedLabel) // longer labels overflow
 	if m.width > 0 {
-		labelWidth = max(min(labelWidth, m.width-rowFixed), minLabel)
+		labelWidth = min(m.labelWidth, m.width-rowFixed)
 	}
 	items := m.model.Items()
-	end := min(m.offset+m.visible(), len(items))
-	for i := m.offset; i < end; i++ {
+	first, end := m.offset, min(m.offset+m.visible(), len(items))
+	if m.narrow() {
+		lines = append(lines, viewLine{tooNarrow, keepRow})
+		first, end = 0, 0
+	}
+	for i := first; i < end; i++ {
 		it := items[i]
 		cursor := "  "
 		if i == m.cursor {
@@ -267,7 +271,10 @@ func (m *programModel) listView() string {
 		case m.model.IsSelected(i):
 			check = "[x]"
 		}
-		label := ansi.Truncate(printable(it.Label), labelWidth, "…")
+		label := printable(it.Label)
+		if m.width > 0 {
+			label = truncateMiddle(label, labelWidth)
+		}
 		label += strings.Repeat(" ", max(labelWidth-ansi.StringWidth(label), 0))
 		row := fmt.Sprintf("%s%s %s %10s  %s", cursor, check, label, humized(it.Bytes), it.Tier)
 		if r := it.Reason(); r != "" {
@@ -275,7 +282,7 @@ func (m *programModel) listView() string {
 		}
 		lines = append(lines, viewLine{row, keepRow})
 	}
-	if end-m.offset < len(items) {
+	if !m.narrow() && end-first < len(items) {
 		lines = append(lines, viewLine{fmt.Sprintf("%d-%d of %d", m.offset+1, end, len(items)), keepPosition})
 	}
 	if m.warning != "" {
@@ -285,7 +292,7 @@ func (m *programModel) listView() string {
 
 	// Bubble Tea drops the top lines of a view taller than the terminal, so
 	// drop the optional ones here instead.
-	for drop := keepNewline; m.sized && drop < keepRow; drop++ {
+	for drop := keepNewline; m.height > 0 && drop < keepRow; drop++ {
 		for i := len(lines) - 1; i >= 0 && len(lines) > m.height; i-- {
 			if lines[i].keep == drop {
 				lines = append(lines[:i], lines[i+1:]...)
@@ -302,11 +309,31 @@ func (m *programModel) listView() string {
 	return strings.Join(out, "\n")
 }
 
+// truncateMiddle shortens s to w columns, keeping a short head and as much of
+// the end as fits: the end of a path is what tells two files apart.
+func truncateMiddle(s string, w int) string {
+	total := ansi.StringWidth(s)
+	if total <= w {
+		return s
+	}
+	head := ansi.Truncate(s, (w-1)/4, "")
+	room := w - 1 - ansi.StringWidth(head)
+	// A wide character straddling the cut can leave one column too many.
+	cut := total - room
+	tail := ansi.TruncateLeft(s, cut, "")
+	for ansi.StringWidth(tail) > room {
+		cut++
+		tail = ansi.TruncateLeft(s, cut, "")
+	}
+	return head + "…" + tail
+}
+
 // printable replaces control characters, which a file name may contain, so
-// that one line of text stays one line on screen.
+// that one line of text stays one line on screen, and bidirectional controls,
+// which can visually reorder a row.
 func printable(s string) string {
 	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) {
+		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
 			return '?'
 		}
 		return r
