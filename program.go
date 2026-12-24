@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"io"
 	"slices"
 	"strings"
 	"unicode"
@@ -66,7 +67,7 @@ const (
 // detailLines is the most lines the cursor row's full label may take.
 const detailLines = 3
 
-const tooSmall = "terminal too small to confirm, enlarge the window"
+const tooSmall = "terminal too small to confirm, enlarge the window (n to go back)"
 
 type programModel struct {
 	model      *tui.Model
@@ -260,8 +261,9 @@ func (m *programModel) labelColumn() int {
 	return min(m.labelWidth, unsizedLabel) // longer labels overflow
 }
 
-// detail is item i's label in full, wrapped and indented, for when its row
-// shows it shortened; otherwise nil.
+// detail is item i's label, wrapped and indented, for when its row shows it
+// shortened; otherwise nil. It is in full, or cut in the middle when it is
+// longer than detailLines.
 func (m *programModel) detail(i int) []string {
 	items := m.model.Items()
 	if i < 0 || i >= len(items) || m.width <= 0 || m.narrow() {
@@ -273,10 +275,11 @@ func (m *programModel) detail(i int) []string {
 	}
 	const indent = "  "
 	room := m.width - len(indent)
-	lines := strings.Split(ansi.Hardwrap(label, room, true), "\n")
-	if len(lines) > detailLines {
-		lines = lines[:detailLines]
-		lines[detailLines-1] = ansi.Truncate(lines[detailLines-1], room-1, "") + "…"
+	var lines []string
+	// Wide characters can leave a column unused at a break, so the longest text
+	// that fits may be a little shorter than the lines together.
+	for w := detailLines * room; lines == nil || len(lines) > detailLines; w-- {
+		lines = strings.Split(ansi.Hardwrap(truncateMiddle(label, w), room, true), "\n")
 	}
 	for j := range lines {
 		lines[j] = indent + lines[j]
@@ -404,12 +407,28 @@ func truncateMiddle(s string, w int) string {
 // that one line of text stays one line on screen, and bidirectional controls,
 // which can visually reorder a row.
 func printable(s string) string {
-	return strings.Map(func(r rune) rune {
-		if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
-			return '?'
+	return strings.Map(printableRune, s)
+}
+
+func printableRune(r rune) rune {
+	if unicode.IsControl(r) || unicode.Is(unicode.Bidi_Control, r) {
+		return '?'
+	}
+	return r
+}
+
+// printableWriter applies printable to each line written, for text that the
+// flag package builds from the arguments. Line breaks and tabs stay.
+type printableWriter struct{ w io.Writer }
+
+func (p printableWriter) Write(b []byte) (int, error) {
+	_, err := io.WriteString(p.w, strings.Map(func(r rune) rune {
+		if r == '\n' || r == '\t' {
+			return r
 		}
-		return r
-	}, s)
+		return printableRune(r)
+	}, string(b)))
+	return len(b), err
 }
 
 // confirmView summarizes what will happen before any deletion, fitted to the

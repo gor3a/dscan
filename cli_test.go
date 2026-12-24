@@ -1009,3 +1009,19 @@ func TestJSONCarriesTheExcludeWarnings(t *testing.T) {
 		}
 	}
 }
+
+// `dscan projects *` passes file names on as flags; the flag package prints an
+// unknown one as it is.
+func TestFlagErrorsArePrintable(t *testing.T) {
+	for _, arg := range []string{"-\x1b]0;pwn\x07", "--x\u202e\x9b=1", "-kind\x1b=a"} {
+		for _, cmd := range [][]string{nil, {"projects"}, {"toolchains"}} {
+			c := newTestCLI(t)
+			code := c.run(append(append([]string{}, cmd...), arg))
+			got := c.errOut.String()
+			if code != exitUsage || strings.ContainsAny(got, "\x1b\x07\u202e") || strings.Contains(got, "\x9b") ||
+				!strings.Contains(got, "flag provided but not defined: -") || !strings.Contains(got, "\n  -exclude folder\n    \t") {
+				t.Errorf("%q %q: code=%d stderr=%q", cmd, arg, code, got)
+			}
+		}
+	}
+}

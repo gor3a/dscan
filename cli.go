@@ -314,7 +314,7 @@ func (e *cliEnv) run(args []string) int {
 
 func (e *cliEnv) newFlagSet(name, usage string) *flag.FlagSet {
 	fs := flag.NewFlagSet(name, flag.ContinueOnError)
-	fs.SetOutput(e.stderr)
+	fs.SetOutput(printableWriter{e.stderr})
 	fs.Usage = func() {
 		fmt.Fprintf(e.stderr, "usage: %s\n", usage)
 		fs.PrintDefaults()
@@ -348,7 +348,7 @@ func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
 		}
 		// `--exclude $UNSET --dry-run` must not take --dry-run as the folder.
 		if v := args[i+1]; strings.HasPrefix(v, "-") {
-			name := "--" + strings.TrimLeft(args[i], "-")
+			name := printable("--" + strings.TrimLeft(args[i], "-"))
 			return refuse("%s is followed by %q; if the value really starts with a dash, write %s=%s", name, v, name, v)
 		}
 		i++ // the value

@@ -286,7 +286,7 @@ func TestShortTerminalSummarisesWarnings(t *testing.T) {
 
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 3}) // no room for the split and both warnings
 	press(m, "y")
-	if view = m.View(); m.confirmed || view != "terminal too small to confirm, enlarge the window" {
+	if view = m.View(); m.confirmed || view != "terminal too small to confirm, enlarge the window (n to go back)" {
 		t.Fatalf("height 3: confirmed=%v view:\n%s", m.confirmed, view)
 	}
 
@@ -349,7 +349,7 @@ func TestConfirmRefusedWhenTooSmall(t *testing.T) {
 		if m.confirmed {
 			t.Errorf("%+v: confirmed on a screen that cannot show what is deleted:\n%s", size, view)
 		}
-		if size.Width == 80 && view != "terminal too small to confirm, enlarge the window" {
+		if size.Width == 80 && view != "terminal too small to confirm, enlarge the window (n to go back)" {
 			t.Errorf("%+v: view = %q", size, view)
 		}
 		press(m, "n")
@@ -845,8 +845,8 @@ func TestDetailLineStaysWithinTheHeight(t *testing.T) {
 					}
 				}
 				got := detail(view)
-				if got != "" && (!strings.HasSuffix(got, "…") || len(strings.Split(got, "…")[0]) < 80) {
-					t.Fatalf("height %d: detail must be whole: 3 lines and an ellipsis, got %q", h, got)
+				if got != "" && (!strings.HasSuffix(got, "/end") || ansi.StringWidth(got) != detailLines*38 || !strings.Contains(got, "…")) {
+					t.Fatalf("height %d: detail must be whole: 3 lines, cut in the middle, got %q", h, got)
 				}
 				if h >= 10 && got == "" {
 					t.Fatalf("height %d: detail missing:\n%s", h, view)
@@ -854,6 +854,26 @@ func TestDetailLineStaysWithinTheHeight(t *testing.T) {
 				if h >= 10 && n > 1 && !strings.Contains(view, "of 40") {
 					t.Fatalf("height %d: the position line was not budgeted:\n%s", h, view)
 				}
+			}
+		}
+	}
+}
+
+// Two long paths that differ only after what three lines can hold must not look
+// the same in the detail line, nor in wide characters.
+func TestDetailLineKeepsTheEndOfALongLabel(t *testing.T) {
+	for _, unit := range []string{"abcdefghij", "\u6f22\u5b57x"} {
+		long := "/x/" + strings.Repeat(unit, 40)
+		m := newProgram([]rules.Item{
+			{Label: long + "/one/target", Bytes: 1, Tier: rules.Safe},
+			{Label: long + "/two/target", Bytes: 1, Tier: rules.Safe},
+		})
+		m.Update(tea.WindowSizeMsg{Width: 40, Height: 20})
+		for i, end := range []string{"/one/target", "/two/target"} {
+			lines := m.detail(i)
+			got := strings.ReplaceAll(strings.Join(lines, ""), "  ", "")
+			if len(lines) != detailLines || !strings.HasPrefix(got, "/x/") || !strings.HasSuffix(got, end) {
+				t.Errorf("detail %d = %q", i, lines)
 			}
 		}
 	}
