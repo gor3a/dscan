@@ -97,9 +97,9 @@ func run(in io.Reader, out io.Writer, goos, home string, opts serveOpts) error {
 		case "uninstall":
 			s.uninstall(req.Tab, req.Paths)
 		case "history":
-			s.updateHistory(nil)
+			s.async(func() { s.updateHistory(nil) })
 		case "historyClear":
-			s.updateHistory(func(h *history.Store) { _ = h.Clear() })
+			s.async(func() { s.updateHistory(func(h *history.Store) { _ = h.Clear() }) })
 		}
 	}
 	s.wg.Wait()
@@ -124,6 +124,16 @@ func (s *server) emit(e Event) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_ = s.enc.Encode(e) // Encoder appends the newline
+}
+
+// async runs fn off the request loop; Run waits for it before returning. History
+// work goes through it because it can wait for another process's lock.
+func (s *server) async(fn func()) {
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		fn()
+	}()
 }
 
 // updateHistory applies change (nil = none) to the store and sends the
@@ -248,15 +258,17 @@ func (s *server) trashPath(tab, path string) {
 		return
 	}
 	size, _ := scan.DirSizeCancel(path, nil)
+	it := history.CleanItem{Path: path, Label: filepath.Base(path), Bytes: size, Tier: "REVIEW", Method: "trash"}
+	rec := history.Clean{Source: "desktop", Tab: tab, Count: 1}
 	if err := clean.Trash(path); err != nil {
-		s.emit(Event{Event: "cleanResult", Tab: tab, Errors: []string{err.Error()}})
-		return
+		it.Err = err.Error()
+		s.emit(Event{Event: "cleanResult", Tab: tab, Errors: []string{it.Err}})
+	} else {
+		rec.Trashed = size
+		s.emit(Event{Event: "cleanResult", Tab: tab, Trashed: size})
 	}
-	s.emit(Event{Event: "cleanResult", Tab: tab, Trashed: size})
-	s.recordClean(history.Clean{
-		At: time.Now().Unix(), Source: "desktop", Tab: tab, Trashed: size, Count: 1,
-		Items: []history.CleanItem{{Path: path, Label: filepath.Base(path), Bytes: size, Tier: "REVIEW", Method: "trash"}},
-	})
+	rec.At, rec.Items = time.Now().Unix(), []history.CleanItem{it}
+	s.async(func() { s.recordClean(rec) })
 }
 
 func (s *server) runScanProjects(tab, root string, cancel <-chan struct{}, excludes []string) {
@@ -285,7 +297,7 @@ func (s *server) runScanProjects(tab, root string, cancel <-chan struct{}, exclu
 		s.emit(Event{Event: "progress", Tab: tab, Phase: "projects", Scanned: n, Bytes: bytes, Path: p.Path})
 	}, cancel, excludes)
 	s.emit(Event{Event: "scanDone", Tab: tab, Reclaimable: bytes})
-	if !canceledCh(cancel) && listable(root) {
+	if !canceledCh(cancel) && !scan.IsExcluded(root, excludes) && listable(root) {
 		s.recordScan(history.NewScan(found, "desktop", "projects", root, d.Free, d.Total, started))
 	}
 }
@@ -554,6 +566,7 @@ func (s *server) uninstall(tab string, paths []string) {
 		var trashed int64
 		var errs []string
 		var items []history.CleanItem
+		attempted := false // rejected paths alone are not a clean
 		for _, p := range paths {
 			it := history.CleanItem{Path: p, Label: filepath.Base(p), Tier: "REVIEW", Method: "trash"}
 			if p == "" || !filepath.IsAbs(p) {
@@ -570,6 +583,7 @@ func (s *server) uninstall(tab string, paths []string) {
 			}
 			size, _ := scan.DirSizeCancel(p, nil)
 			it.Bytes = size
+			attempted = true
 			if err := clean.Trash(p); err != nil {
 				errs = append(errs, filepath.Base(p)+": "+err.Error())
 				it.Err = err.Error()
@@ -580,6 +594,9 @@ func (s *server) uninstall(tab string, paths []string) {
 			items = append(items, it)
 		}
 		s.emit(Event{Event: "cleanResult", Tab: tab, Trashed: trashed, Errors: errs})
+		if !attempted {
+			return
+		}
 		s.recordClean(history.Clean{
 			At: time.Now().Unix(), Source: "desktop", Tab: tab, Trashed: trashed, Count: len(items), Items: items,
 		})
