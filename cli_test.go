@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -669,4 +670,225 @@ func TestPrintSummarySanitisesNames(t *testing.T) {
 	if want := "  ! a?[2J?b?c: remove /x/a?[2J?b?c: denied\n"; errOut.String() != want {
 		t.Errorf("stderr = %q, want %q", errOut.String(), want)
 	}
+}
+
+// linkedCargo makes home/.cargo a symlink to a folder outside home, holding a
+// git cache, and returns that folder. home/.npm is an ordinary SAFE item.
+func linkedCargo(t *testing.T, home string) string {
+	t.Helper()
+	ext := filepath.Join(t.TempDir(), "cargoreal")
+	mkfile(t, filepath.Join(ext, "git", "db", "blob"), 4000)
+	mkfile(t, filepath.Join(home, ".npm", "blob"), 4000)
+	if err := os.Symlink(ext, filepath.Join(home, ".cargo")); err != nil {
+		t.Fatal(err)
+	}
+	return ext
+}
+
+// The scan compares path strings, so an exclude spelled as the real folder behind
+// a symlink must be matched by identity before anything is cleaned.
+func TestExcludeBehindSymlinkIsNeverCleaned(t *testing.T) {
+	control := newTestCLI(t) // proves the fixture is cleaned without an exclude
+	ext := linkedCargo(t, control.home)
+	if code := control.run([]string{"--yes"}); code != exitOK || exists(filepath.Join(ext, "git", "db", "blob")) {
+		t.Fatalf("control: code=%d stdout=%q: the fixture must be cleanable", code, control.out.String())
+	}
+
+	for name, excluded := range map[string]string{"parent": "", "item": "git", "inside the item": "git/db"} {
+		for _, how := range []string{"flag", "settings"} {
+			t.Run(name+"/"+how, func(t *testing.T) {
+				c := newTestCLI(t)
+				ext := linkedCargo(t, c.home)
+				x := filepath.Join(ext, excluded)
+				args := []string{"--yes", "--exclude", x}
+				if how == "settings" {
+					f := filepath.Join(t.TempDir(), "s.json")
+					if err := os.WriteFile(f, []byte(`{"excludes":["`+x+`"]}`), 0o644); err != nil {
+						t.Fatal(err)
+					}
+					args = []string{"--yes", "--settings", f}
+				}
+				if code := c.run(args); code != exitOK {
+					t.Fatalf("code=%d stderr=%q", code, c.errOut.String())
+				}
+				if !exists(filepath.Join(ext, "git", "db", "blob")) {
+					t.Error("cleaned a folder the user excluded")
+				}
+				if exists(filepath.Join(c.home, ".npm", "blob")) {
+					t.Error("an unrelated SAFE item must still be cleaned")
+				}
+			})
+		}
+	}
+}
+
+func TestExcludeBehindSymlinkInChecklist(t *testing.T) {
+	for excluded, keep := range map[string]bool{"git": false, "git/db": true} {
+		c := newTestCLI(t)
+		ext := linkedCargo(t, c.home)
+		c.tty = true
+		c.pick = func(cl checklist) ([]rules.Item, bool, error) {
+			it, listed := findByPathSuffix(cl.items, filepath.Join(".cargo", "git"))
+			if listed != keep || listed && it.Tier != rules.Keep {
+				t.Errorf("%s: listed=%v tier=%v", excluded, listed, it.Tier)
+			}
+			return nil, false, nil
+		}
+		if code := c.run([]string{"--exclude", filepath.Join(ext, excluded)}); code != exitOK {
+			t.Fatalf("code=%d stderr=%q", code, c.errOut.String())
+		}
+	}
+}
+
+// On a case-insensitive volume another spelling names the same folder.
+func TestExcludeInAnotherLetterCaseIsNeverCleaned(t *testing.T) {
+	probe := t.TempDir()
+	mkfile(t, filepath.Join(probe, "A"), 1)
+	if !exists(filepath.Join(probe, "a")) {
+		t.Skip("the temp volume is case-sensitive")
+	}
+	for _, x := range []string{".NPM", ".Npm/_CACACHE"} {
+		c := newTestCLI(t)
+		blob := filepath.Join(c.home, ".npm", "_cacache", "blob")
+		mkfile(t, blob, 4000)
+		if code := c.run([]string{"--yes", "--exclude", filepath.Join(c.home, x)}); code != exitOK {
+			t.Fatalf("%s: code=%d stderr=%q", x, code, c.errOut.String())
+		}
+		if !exists(blob) {
+			t.Errorf("--exclude %s: cleaned a folder the user excluded", x)
+		}
+	}
+}
+
+// A mistyped --exclude protects nothing, so it must not go unnoticed.
+func TestMissingExclude(t *testing.T) {
+	for _, x := range []string{"~/.nmp", ".npm,.cargo", "gone\x1b[2J"} {
+		for _, yes := range [][]string{{"--yes"}, {"--yes", "--dry-run"}, {"--yes", "--json"}} {
+			c := newTestCLI(t)
+			blob := filepath.Join(c.home, ".npm", "blob")
+			mkfile(t, blob, 4000)
+			code := c.run(append(yes, "--exclude", x))
+			if code != exitError || c.out.Len() != 0 || !exists(blob) || c.opened != 0 {
+				t.Errorf("%v %q: code=%d stdout=%q opened=%d", yes, x, code, c.out.String(), c.opened)
+			}
+			if got := c.errOut.String(); !strings.Contains(got, "dscan: --exclude "+strconv.Quote(x)+": ") || strings.Contains(got, "\x1b") {
+				t.Errorf("%v %q: stderr=%q", yes, x, got)
+			}
+		}
+		c := newTestCLI(t)
+		mkfile(t, filepath.Join(c.home, ".npm", "blob"), 4000)
+		if code := c.run([]string{"--json", "--exclude", x}); code != exitOK {
+			t.Fatalf("--json %q: code=%d stderr=%q", x, code, c.errOut.String())
+		}
+		got := c.errOut.String()
+		if !strings.Contains(got, "WARNING: --exclude "+strconv.Quote(x)) || strings.Contains(got, "excluded folders unknown") || strings.Contains(got, "\x1b") {
+			t.Errorf("--json %q: stderr=%q", x, got)
+		}
+		if len(c.jsonOut(t).Items) == 0 {
+			t.Errorf("--json %q: the scan must still run", x)
+		}
+		c.tty = true
+		c.pick = func(cl checklist) ([]rules.Item, bool, error) {
+			if cl.warning != "" {
+				t.Errorf("checklist warning = %q: the saved excludes are known", cl.warning)
+			}
+			return nil, false, nil
+		}
+		c.run([]string{"--exclude", x})
+	}
+}
+
+// Two --settings would silently drop the first file's excludes.
+func TestRepeatedSettingsIsRefused(t *testing.T) {
+	c := newTestCLI(t)
+	blob := filepath.Join(c.home, ".npm", "blob")
+	mkfile(t, blob, 4000)
+	a, b := filepath.Join(c.home, "a.json"), filepath.Join(c.home, "b.json")
+	for f, body := range map[string]string{a: excluding(c.home), b: `{}`} {
+		if err := os.WriteFile(f, []byte(body), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, args := range [][]string{
+		{"--yes", "--settings", a, "--settings", b},
+		{"--yes", "--settings=" + a, "--settings=" + b},
+		{"--yes", "--settings", a, "--settings", a},
+		{"--yes", "--settings", "", "--settings", b},
+		{"--yes", "--settings", a, "--settings", ""},
+	} {
+		c.out.Reset()
+		c.errOut.Reset()
+		code := c.run(args)
+		if code != exitUsage || c.out.Len() != 0 || !exists(blob) || !strings.Contains(c.errOut.String(), "given more than once") {
+			t.Errorf("%q: code=%d stdout=%q stderr=%q", args, code, c.out.String(), c.errOut.String())
+		}
+	}
+	if code := c.run([]string{"--yes", "--settings", ""}); code != exitError || !exists(blob) {
+		t.Errorf("empty --settings: code=%d", code)
+	}
+}
+
+// brokenWriter fails every write.
+type brokenWriter struct{}
+
+func (brokenWriter) Write([]byte) (int, error) { return 0, errors.New("broken pipe") }
+
+func TestFailuresExitWithAnError(t *testing.T) {
+	t.Run("checklist clean fails", func(t *testing.T) {
+		c := newTestCLI(t)
+		mkfile(t, filepath.Join(c.home, ".npm", "blob"), 4000)
+		f := filepath.Join(t.TempDir(), "file")
+		mkfile(t, f, 1)
+		t.Setenv("DSCAN_TRASH_DIR", f) // nothing can be moved into a file
+		victim := filepath.Join(t.TempDir(), "victim")
+		mkfile(t, victim, 1)
+		c.tty = true
+		c.pick = func(checklist) ([]rules.Item, bool, error) {
+			return []rules.Item{{Path: victim, Label: "victim", Tier: rules.Review, Method: rules.Trash}}, true, nil
+		}
+		if code := c.run(nil); code != exitError || !strings.Contains(c.errOut.String(), "  ! victim") || !exists(victim) {
+			t.Errorf("code=%d stderr=%q", code, c.errOut.String())
+		}
+	})
+	t.Run("checklist cannot start", func(t *testing.T) {
+		c := newTestCLI(t)
+		blob := filepath.Join(c.home, ".npm", "blob")
+		mkfile(t, blob, 4000)
+		c.tty = true
+		c.pick = func(cl checklist) ([]rules.Item, bool, error) {
+			it, _ := findByPathSuffix(cl.items, ".npm")
+			return []rules.Item{it}, true, errors.New("no terminal")
+		}
+		if code := c.run(nil); code != exitError || !exists(blob) || c.out.Len() != 0 {
+			t.Errorf("code=%d stdout=%q", code, c.out.String())
+		}
+	})
+	t.Run("json report with an error", func(t *testing.T) {
+		c := newTestCLI(t)
+		code := c.writeJSON(scanResult{command: "scan"}, &cleanReport{Errors: []cleanError{{ID: "x", Message: "denied"}}})
+		if code != exitError {
+			t.Errorf("code=%d", code)
+		}
+		if doc := c.jsonOut(t); doc.Clean == nil || len(doc.Clean.Errors) != 1 {
+			t.Errorf("doc = %+v", doc)
+		}
+	})
+	t.Run("json cannot be written", func(t *testing.T) {
+		c := newTestCLI(t)
+		c.stdout = brokenWriter{}
+		if code := c.writeJSON(scanResult{command: "scan"}, nil); code != exitError {
+			t.Errorf("code=%d", code)
+		}
+	})
+	t.Run("--yes clean fails", func(t *testing.T) {
+		c := newTestCLI(t)
+		f := filepath.Join(t.TempDir(), "file")
+		mkfile(t, f, 1)
+		// A path below a regular file cannot even be examined, also by root.
+		it := rules.Item{Path: filepath.Join(f, "x"), Label: "victim", Tier: rules.Safe, Method: rules.Remove}
+		s := scanResult{command: "scan", tab: "cleanup", rows: []row{{item: it, dto: serve.ToDTO(it), label: it.Label}}}
+		if code := c.finish(s, modeFlags{yes: true}); code != exitError || !strings.Contains(c.errOut.String(), "  ! victim") {
+			t.Errorf("code=%d stderr=%q", code, c.errOut.String())
+		}
+	})
 }

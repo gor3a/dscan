@@ -1044,6 +1044,7 @@ func TestUnknownExcludesStoreNoSnapshot(t *testing.T) {
 	cli.hist = history.Open(t.TempDir())
 
 	for _, args := range [][]string{{"--json"}, nil} {
+		cli.errOut.Reset()
 		if code := cli.run(args); code != exitOK || !strings.Contains(cli.errOut.String(), "excluded folders unknown") {
 			t.Errorf("%v: code=%d stderr=%q", args, code, cli.errOut.String())
 		}

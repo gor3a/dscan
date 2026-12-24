@@ -43,7 +43,7 @@ func (e *cliEnv) disk(path string) *engine.Disk {
 
 // scanCatalog is the Clean up scan: catalog caches plus the largest items.
 func (e *cliEnv) scanCatalog(system bool, excludes []string) scanResult {
-	items := engine.ScanAll(e.goos, e.home, system, nil, nil, excludes)
+	items := protect(engine.ScanAll(e.goos, e.home, system, nil, nil, excludes), excludes)
 	res := scanResult{command: "scan", tab: "cleanup", disk: e.disk(e.home), text: catalogText}
 	for _, it := range items {
 		res.rows = append(res.rows, row{item: it, dto: serve.ToDTO(it), label: it.Label})

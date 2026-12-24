@@ -91,17 +91,34 @@ func (l excludeList) Set(v string) error {
 // underHome reports a path written relative to the home folder.
 func underHome(p string) bool { return p == "~" || strings.HasPrefix(p, "~/") }
 
+// onceString is a string flag that may be given only once: a second --settings
+// would silently drop the excluded folders of the first file.
+type onceString struct {
+	value string
+	set   bool
+}
+
+func (o *onceString) String() string { return o.value }
+
+func (o *onceString) Set(v string) error {
+	if o.set {
+		return errors.New("given more than once")
+	}
+	o.value, o.set = v, true
+	return nil
+}
+
 // scopeFlags choose the folders a scan must leave alone. Every scan command has
 // them, so a folder protected in the desktop app is protected everywhere.
 type scopeFlags struct {
 	exclude    stringList
-	settings   string
+	settings   onceString
 	noSettings bool
 }
 
 func (s *scopeFlags) register(fs *flag.FlagSet) {
 	fs.Var(excludeList{&s.exclude}, "exclude", "`folder` to skip (repeatable)")
-	fs.StringVar(&s.settings, "settings", "", "`path` to a desktop app settings.json whose excluded folders are never scanned or cleaned (default: the desktop app's own file, if present)")
+	fs.Var(&s.settings, "settings", "`path` to a desktop app settings.json whose excluded folders are never scanned or cleaned (default: the desktop app's own file, if present)")
 	fs.BoolVar(&s.noSettings, "no-settings", false, "ignore the desktop app's settings file and its excluded folders")
 }
 
@@ -114,7 +131,7 @@ func (e *cliEnv) excludes(fs *flag.FlagSet, s scopeFlags, dir string, yes bool) 
 	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "settings" })
 	// A leading dash can only have come from --settings=-file, a real file name;
 	// cliExcludes would read it as a swallowed flag.
-	path := s.settings
+	path := s.settings.value
 	if strings.HasPrefix(path, "-") {
 		path = e.absPath(path)
 	}
@@ -135,6 +152,14 @@ func (e *cliEnv) excludes(fs *flag.FlagSet, s scopeFlags, dir string, yes bool) 
 		// silently protect nothing ("~/x" must not become "/x").
 		if !filepath.IsAbs(p) || underHome(s.exclude[i]) && !filepath.IsAbs(e.home) {
 			return nil, "", fmt.Errorf("cannot resolve --exclude %q: home or working directory unknown", s.exclude[i])
+		}
+		// A mistyped folder protects nothing.
+		if _, err := os.Stat(p); err != nil {
+			err = fmt.Errorf("--exclude %q: %w", s.exclude[i], err)
+			if yes {
+				return nil, "", err
+			}
+			fmt.Fprintln(e.stderr, printable("dscan: WARNING: "+err.Error()))
 		}
 	}
 	return excludesUnder(dir, append(saved, extra...)), warning, nil
@@ -175,6 +200,34 @@ func relTo(dir, p string) (string, bool) {
 			return "", false
 		}
 	}
+}
+
+// protect applies the excludes to scanned items by identity. The scan compares
+// path strings, which misses an exclude spelled through a symlink or in another
+// letter case below the scanned folder. Every command's items go through it
+// before they are listed or cleaned: an item inside an excluded folder is
+// dropped, and one that holds an excluded folder is KEEP.
+func protect(items []rules.Item, excludes []string) []rules.Item {
+	out := make([]rules.Item, 0, len(items))
+next:
+	for _, it := range items {
+		if it.Path != "" {
+			for _, x := range excludes {
+				for _, p := range []string{it.Path, resolved(it.Path)} {
+					if _, inside := relTo(x, p); inside {
+						continue next
+					}
+				}
+				for _, y := range []string{x, resolved(x)} {
+					if _, holds := relTo(it.Path, y); holds {
+						it.Tier = rules.Keep
+					}
+				}
+			}
+		}
+		out = append(out, it)
+	}
+	return out
 }
 
 // resolved follows symlinks when it can.
@@ -323,7 +376,7 @@ func (e *cliEnv) runRoot(args []string) int {
 	}
 	excludes, warning, err := e.excludes(fs, scope, e.home, mode.yes)
 	if err != nil {
-		fmt.Fprintln(e.stderr, "dscan:", err)
+		fmt.Fprintln(e.stderr, "dscan:", printable(err.Error()))
 		return exitError
 	}
 	started := e.now() // a snapshot carries the time its scan started
