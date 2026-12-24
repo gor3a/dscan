@@ -497,3 +497,105 @@ describe('App scans and excludes', () => {
     expect(setSchedule).not.toHaveBeenCalled()
   })
 })
+
+describe('App when the settings cannot be loaded', () => {
+  const failure = new Error(
+    "Error invoking remote method 'dscan:getSettings': Error: Could not read the settings file /u/dscan/settings.json: bad JSON",
+  )
+  const pickFolder = vi.fn(() => Promise.resolve('/picked'))
+  const click = async (name: string | RegExp) => {
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name }))
+    })
+  }
+  const press = async (key: string) => {
+    await act(async () => {
+      fireEvent.keyDown(window, { key, metaKey: true })
+    })
+  }
+  const renderFailed = async () => {
+    pickFolder.mockClear()
+    Object.assign(window.dscan, {
+      pickFolder,
+      getSettings: () => Promise.reject(failure),
+      // darwin also covers the apps scan that runs on mount
+      appInfo: () => Promise.resolve({ version: '0', platform: 'darwin', isPackaged: false }),
+    })
+    render(<App />)
+    await act(async () => {})
+  }
+
+  it('says which file to fix or remove', async () => {
+    await renderFailed()
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Could not load your settings, so nothing was scanned. Could not read the settings file /u/dscan/settings.json: bad JSON. Fix or remove that file, then reopen dscan.',
+    )
+  })
+
+  it('sends nothing on mount or on tab switches', async () => {
+    await renderFailed()
+    for (const tab of ['Projects', 'Toolchains', 'Map', 'Clean up']) await click(tab)
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it.each(['Clean up', 'Projects', 'Toolchains', 'Map'])('starts no scan from Reload or Cmd+R on %s', async (tab) => {
+    await renderFailed()
+    await click(tab)
+    send.mockClear()
+    await click(/Reload/)
+    await press('r')
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it.each(['Projects', 'Map'])('starts no scan and saves nothing from Change on %s', async (tab) => {
+    await renderFailed()
+    await click(tab)
+    send.mockClear()
+    await click('Change…')
+    expect(pickFolder).toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+    expect(window.dscan.setSettings).not.toHaveBeenCalled()
+  })
+
+  it('saves no view or sort preference', async () => {
+    await renderFailed()
+    await click('Projects')
+    await click(/oldest/i)
+    expect(window.dscan.setSettings).not.toHaveBeenCalled()
+  })
+
+  it('cannot Free up, even if rows arrive', async () => {
+    await renderFailed()
+    act(() =>
+      emit({
+        event: 'item',
+        tab: 'cleanup',
+        item: { ...art('/r/a', 500), project: undefined, kind: undefined },
+      }),
+    )
+    send.mockClear()
+    const free = screen.getByRole('button', { name: /Free up/ })
+    expect(free).toBeDisabled()
+    fireEvent.click(free)
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('does not open Settings, so nothing can be saved over the file', async () => {
+    await renderFailed()
+    await press(',')
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add folder…' })).not.toBeInTheDocument()
+    expect(window.dscan.setSettings).not.toHaveBeenCalled()
+  })
+
+  it('reports a save the main process refused', async () => {
+    Object.assign(window.dscan, { setSettings: () => Promise.reject(failure) })
+    render(<App />)
+    await act(async () => {})
+    await press(',')
+    await click('dark')
+    expect(screen.getByRole('alert')).toHaveTextContent(
+      'Could not save your settings. Could not read the settings file /u/dscan/settings.json: bad JSON. Fix or remove that file, then reopen dscan.',
+    )
+  })
+})
