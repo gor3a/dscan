@@ -19,11 +19,11 @@ func TestIsExcluded(t *testing.T) {
 		"/other": false,
 	}
 	for p, want := range cases {
-		if got := IsExcluded(p, ex); got != want {
+		if got := NewExcludes(ex).IsExcluded(p); got != want {
 			t.Errorf("IsExcluded(%q) = %v, want %v", p, got, want)
 		}
 	}
-	if IsExcluded("/a", nil) {
+	if NewExcludes(nil).IsExcluded("/a") {
 		t.Error("empty excludes should match nothing")
 	}
 }
@@ -44,7 +44,7 @@ func TestCoversExcluded(t *testing.T) {
 		{"/a/cache/", []string{"/a/cache/keep"}, false}, // same trailing-sep semantics as IsExcluded
 	}
 	for _, c := range cases {
-		if got := CoversExcluded(c.path, c.ex); got != c.want {
+		if got := NewExcludes(c.ex).CoversExcluded(c.path); got != c.want {
 			t.Errorf("CoversExcluded(%q, %v) = %v, want %v", c.path, c.ex, got, c.want)
 		}
 	}

@@ -3,11 +3,11 @@ package main
 import (
 	"fmt"
 	"io"
+	"os"
 	"sort"
 	"strings"
 
 	"github.com/gor3a/disk-scan/internal/rules"
-	"github.com/gor3a/disk-scan/internal/scan"
 	"github.com/gor3a/disk-scan/internal/serve"
 	"github.com/gor3a/disk-scan/internal/toolchains"
 )
@@ -53,7 +53,7 @@ func (e *cliEnv) scanToolchains(names, excludes []string) scanResult {
 		if len(names) > 0 && !matchesAny(v.Toolchain, names) {
 			return
 		}
-		if scan.IsExcluded(v.Path, excludes) || scan.CoversExcluded(v.Path, excludes) {
+		if excludedAsWritten(v.Path, excludes) {
 			return
 		}
 		vs = append(vs, v)
@@ -84,6 +84,18 @@ func (e *cliEnv) scanToolchains(names, excludes []string) scanResult {
 			"Run `dscan toolchains` in a terminal to choose the versions to remove."
 	}
 	return res
+}
+
+// excludedAsWritten reports whether path is, sits under or holds an excluded
+// folder by spelling alone. Command items have no path and never match.
+func excludedAsWritten(path string, excludes []string) bool {
+	sep := string(os.PathSeparator)
+	for _, x := range excludes {
+		if path != "" && x != "" && (path == x || strings.HasPrefix(path, x+sep) || strings.HasPrefix(x, path+sep)) {
+			return true
+		}
+	}
+	return false
 }
 
 func matchesAny(name string, needles []string) bool {

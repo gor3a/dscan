@@ -511,15 +511,15 @@ func TestProjectsExcludeBehindSymlinkedParent(t *testing.T) {
 	}
 }
 
-// Spelled in another letter case the walk's string match misses the exclude:
-// the artifact itself is then dropped, and one that holds it is KEEP.
+// The walk matches excludes by identity, so another letter case still withholds
+// the artifact itself and one that holds the excluded folder.
 func TestProjectsExcludeInAnotherLetterCase(t *testing.T) {
 	probe := t.TempDir()
 	mkfile(t, filepath.Join(probe, "A"), 1)
 	if !exists(filepath.Join(probe, "a")) {
 		t.Skip("the temp volume is case-sensitive")
 	}
-	for x, keep := range map[string]bool{"shop/NODE_MODULES": false, "shop/Node_Modules/A": true} {
+	for _, x := range []string{"shop/NODE_MODULES", "shop/Node_Modules/A"} {
 		c := newTestCLI(t)
 		work := workTree(t, c.home)
 		nm := filepath.Join(work, "shop", "node_modules")
@@ -533,7 +533,7 @@ func TestProjectsExcludeInAnotherLetterCase(t *testing.T) {
 			t.Fatalf("%s: cleaned a folder the user excluded", x)
 		}
 		it, listed := itemByID(doc, "shop/node_modules")
-		if listed != keep || keep && (it.Tier != "KEEP" || it.Selectable || skipReason(doc.Clean, "shop/node_modules") != "keep") {
+		if listed {
 			t.Errorf("%s: listed=%v item=%+v clean=%+v", x, listed, it, doc.Clean)
 		}
 		if doc.Reclaimable != 1500 || doc.Clean.Freed != 1500 || len(doc.Clean.Cleaned) != 2 {
@@ -544,7 +544,7 @@ func TestProjectsExcludeInAnotherLetterCase(t *testing.T) {
 		if code := c.run(args); code != exitOK { // text listing
 			t.Fatalf("%s: code=%d", x, code)
 		}
-		if strings.Contains(c.out.String(), "KEEP") != keep {
+		if strings.Contains(c.out.String(), "shop/node_modules") {
 			t.Errorf("%s: listing:\n%s", x, c.out.String())
 		}
 

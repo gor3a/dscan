@@ -108,6 +108,17 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Fixed
 
+- Excluded folders could still be cleaned when reached by another name: through
+  a symlink (for example an excluded drive that `~/.cargo` points to) or, on
+  case-insensitive disks such as the macOS default, with different letter case.
+  dscan now recognises the folder itself, in the terminal (`--yes` included), in
+  scheduled scans and auto-clean, and in the app. The app checks your
+  current excluded folders again before it cleans, trashes or uninstalls, no
+  longer offers excluded toolchains or leftovers, and keeps rows it did not
+  delete on screen with the reason. Tool actions such as `brew cleanup -s` are
+  not bound by excluded folders.
+- Disk map: excluding a folder rescanned with the old list, so the folder stayed
+  visible until the next rescan.
 - A damaged or unreadable settings file could lose your excluded folders: the
   app silently used the defaults, so "Free up" could delete items inside an
   excluded folder, and the next save overwrote the file. The app now leaves the
@@ -148,10 +159,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   re-ticking rows you had unticked, and a settings load failure is shown.
 - Scheduled scans install correctly when the path to dscan contains spaces or
   special characters.
-- In the terminal and in scheduled scans, excluded folders are now recognised
-  through symlinks and, on case-insensitive disks, in any letter case. Before,
-  `--yes` or the scheduled auto-clean could delete an excluded folder that was
-  reached by a differently spelled path.
 
 ## [0.9.0] - 2026-06-15
 

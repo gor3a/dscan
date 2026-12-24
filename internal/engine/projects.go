@@ -30,6 +30,10 @@ func FindProjects(root string, onItem func(Project), cancel <-chan struct{}, exc
 		return
 	}
 	rootDev := deviceID(info)
+	ex := scan.NewExcludes(excludes)
+	if ex.IsExcluded(root) {
+		return
+	}
 
 	_ = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if canceled(cancel) {
@@ -41,15 +45,16 @@ func FindProjects(root string, onItem func(Project), cancel <-chan struct{}, exc
 		if d.Type()&fs.ModeSymlink != 0 {
 			return fs.SkipDir
 		}
-		if scan.IsExcluded(path, excludes) {
+		fi, e := d.Info()
+		if path != root && ex.IsExcludedEntry(path, fi) {
 			return fs.SkipDir
 		}
-		if fi, e := d.Info(); e == nil && deviceID(fi) != rootDev {
+		if e == nil && deviceID(fi) != rootDev {
 			return fs.SkipDir // different filesystem
 		}
 		if kind, ok := artifactKind(d.Name(), filepath.Dir(path)); ok {
 			parent := filepath.Dir(path)
-			if scan.CoversExcluded(path, excludes) {
+			if ex.CoversExcluded(path) {
 				return fs.SkipDir // an exclude inside it: cleaning would delete that too
 			}
 			size, _ := scan.DirSizeCancel(path, cancel)

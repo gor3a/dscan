@@ -194,17 +194,17 @@ export default function App() {
     dispatch({ type: 'startScan', tab: 'projects' })
     window.dscan.send({ cmd: 'scan', kind: 'projects', root: root === '~' ? '' : root, excludes })
   }
-  const scanMap = (root: string) => {
+  const scanMap = (root: string, ex = excludes) => {
     if (!settingsLoaded) return // the excludes are not known yet
     mapRoot.current = root
     dispatch({ type: 'startScan', tab: 'map' })
-    window.dscan.send({ cmd: 'map', root: root === '~' ? '' : root, excludes })
+    window.dscan.send({ cmd: 'map', root: root === '~' ? '' : root, excludes: ex })
   }
   const scanToolchains = () => {
     if (!settingsLoaded) return
     touched.current.toolchains = false
     dispatch({ type: 'startScan', tab: 'toolchains' })
-    window.dscan.send({ cmd: 'scan', kind: 'toolchains' })
+    window.dscan.send({ cmd: 'scan', kind: 'toolchains', excludes })
   }
 
   const startedApps = useRef(false)
@@ -398,7 +398,7 @@ export default function App() {
     // Only rows still visible: an exclude may have hidden a selected row.
     const ids = cleanableIds(t.selection, items)
     dispatch({ type: 'startClean', ids })
-    window.dscan.send({ cmd: 'clean', ids, tab: s.tab as EventTab })
+    window.dscan.send({ cmd: 'clean', ids, tab: s.tab as EventTab, excludes })
   }
   const openCleanPlan = () => {
     const ids = cleanableIds(t.selection, items)
@@ -411,7 +411,7 @@ export default function App() {
   const confirmProjectsClean = (ids: string[]) => {
     dispatch({ type: 'closePlan' })
     dispatch({ type: 'startClean', ids })
-    window.dscan.send({ cmd: 'clean', ids, tab: 'projects' })
+    window.dscan.send({ cmd: 'clean', ids, tab: 'projects', excludes })
   }
   const onChangeFolder = async () => {
     if (!settingsLoaded) return
@@ -434,7 +434,7 @@ export default function App() {
     const next = [...excludes, path]
     dispatch({ type: 'setSettings', settings: { ...s.settings, excludes: next } })
     saveSettings({ excludes: next })
-    scanMap(mapRoot.current)
+    scanMap(mapRoot.current, next)
   }
   const onMapChangeFolder = async () => {
     if (!settingsLoaded) return
@@ -445,14 +445,14 @@ export default function App() {
     }
   }
   const confirmTrash = () => {
-    if (trashTarget) window.dscan.send({ cmd: 'trash', path: trashTarget.path, tab: 'map' })
+    if (trashTarget) window.dscan.send({ cmd: 'trash', path: trashTarget.path, tab: 'map', excludes })
     setTrashTarget(null)
   }
 
-  const onRequestLeftovers = (path: string) => window.dscan.send({ cmd: 'appLeftovers', path })
+  const onRequestLeftovers = (path: string) => window.dscan.send({ cmd: 'appLeftovers', path, excludes })
   const onUninstallApp = (paths: string[]) => {
     dispatch({ type: 'startClean', ids: [paths[0]] }) // the app bundle's id is its path
-    window.dscan.send({ cmd: 'uninstall', paths, tab: 'apps' })
+    window.dscan.send({ cmd: 'uninstall', paths, tab: 'apps', excludes })
   }
 
   const closeModal = () => dispatch({ type: 'openModal', modal: null })
@@ -607,7 +607,7 @@ export default function App() {
         <div className="flex items-center gap-3 border-t border-line bg-surface px-5 py-2 text-[12.5px] text-safe">
           <span>
             Reclaimed {humanBytes(s.result.freed + s.result.trashed)}
-            {s.result.errors.length > 0 && ` · ${s.result.errors.length} skipped`}
+            {s.result.errors.length > 0 && ` · ${s.result.errors.length} skipped: ${s.result.errors[0]}`}
           </span>
           <span className="text-ink-soft">— enjoying dscan?</span>
           <span className="ml-auto">

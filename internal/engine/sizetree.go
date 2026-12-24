@@ -41,6 +41,8 @@ func BuildSizeTree(root string, excludes []string, onProgress func(scanned int, 
 		return nil
 	}
 	rootDev := deviceID(info)
+	ex := scan.NewExcludes(excludes)
+	rootExcluded := ex.IsExcluded(root)
 
 	dirs := map[string]*szDir{}
 	get := func(path, name string) *szDir {
@@ -65,7 +67,8 @@ func BuildSizeTree(root string, excludes []string, onProgress func(scanned int, 
 			}
 			return nil
 		}
-		if path != root && scan.IsExcluded(path, excludes) {
+		fi, e := d.Info()
+		if path != root && (rootExcluded || ex.IsExcludedEntry(path, fi)) {
 			if d.IsDir() {
 				return fs.SkipDir
 			}
@@ -75,7 +78,7 @@ func BuildSizeTree(root string, excludes []string, onProgress func(scanned int, 
 			if d.Type()&fs.ModeSymlink != 0 {
 				return fs.SkipDir
 			}
-			if fi, e := d.Info(); e == nil && deviceID(fi) != rootDev && path != root {
+			if e == nil && deviceID(fi) != rootDev && path != root {
 				return fs.SkipDir
 			}
 			if path != root {
@@ -83,7 +86,6 @@ func BuildSizeTree(root string, excludes []string, onProgress func(scanned int, 
 			}
 			return nil
 		}
-		fi, e := d.Info()
 		if e != nil {
 			return nil
 		}

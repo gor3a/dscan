@@ -726,13 +726,14 @@ func TestExcludeBehindSymlinkIsNeverCleaned(t *testing.T) {
 }
 
 func TestExcludeBehindSymlinkInChecklist(t *testing.T) {
-	for excluded, keep := range map[string]bool{"git": false, "git/db": true} {
+	// The scan itself withholds a cache that is, or holds, an excluded folder.
+	for _, excluded := range []string{"git", "git/db"} {
 		c := newTestCLI(t)
 		ext := linkedCargo(t, c.home)
 		c.tty = true
 		c.pick = func(cl checklist) ([]rules.Item, bool, error) {
 			it, listed := findByPathSuffix(cl.items, filepath.Join(".cargo", "git"))
-			if listed != keep || listed && it.Tier != rules.Keep {
+			if listed {
 				t.Errorf("%s: listed=%v tier=%v", excluded, listed, it.Tier)
 			}
 			return nil, false, nil
