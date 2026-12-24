@@ -1,0 +1,520 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"flag"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/gor3a/disk-scan/internal/engine"
+	"github.com/gor3a/disk-scan/internal/history"
+	"github.com/gor3a/disk-scan/internal/rules"
+	"github.com/gor3a/disk-scan/internal/serve"
+)
+
+// testCLI is a cliEnv over a temp HOME with captured output, no terminal and a
+// checklist that fails the test if it is opened.
+type testCLI struct {
+	*cliEnv
+	out, errOut *bytes.Buffer
+	hist        *history.Store // what openHist returns; nil = history off
+	opened      int            // how often openHist was called
+}
+
+func newTestCLI(t *testing.T) *testCLI {
+	t.Helper()
+	return newTestCLIAt(t, t.TempDir())
+}
+
+// newTestCLIAt is newTestCLI over an existing temp HOME.
+func newTestCLIAt(t *testing.T, home string) *testCLI {
+	t.Helper()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_CONFIG_HOME", "")          // never read the real desktop settings
+	t.Setenv("DSCAN_TRASH_DIR", t.TempDir()) // never touch the real Trash
+	t.Setenv("DSCAN_NO_NOTIFY", "1")
+	c := &testCLI{out: &bytes.Buffer{}, errOut: &bytes.Buffer{}}
+	c.cliEnv = &cliEnv{
+		goos: "linux", home: home, cwd: home, // linux: no simctl provider
+		stdout: c.out, stderr: c.errOut,
+		now: time.Now,
+		openHist: func() *history.Store {
+			c.opened++
+			return c.hist
+		},
+		pick: func(checklist) ([]rules.Item, bool, error) {
+			t.Fatal("the checklist must not open in this test")
+			return nil, false, nil
+		},
+	}
+	return c
+}
+
+// jsonOut decodes the single JSON document a command printed.
+func (c *testCLI) jsonOut(t *testing.T) report {
+	t.Helper()
+	var doc report
+	dec := json.NewDecoder(bytes.NewReader(c.out.Bytes()))
+	if err := dec.Decode(&doc); err != nil {
+		t.Fatalf("stdout is not a JSON document: %v\n%s", err, c.out.String())
+	}
+	if dec.More() {
+		t.Fatalf("stdout holds more than one JSON document:\n%s", c.out.String())
+	}
+	return doc
+}
+
+func itemByID(doc report, suffix string) (serve.ItemDTO, bool) {
+	for _, it := range doc.Items {
+		if strings.HasSuffix(it.ID, suffix) {
+			return it, true
+		}
+	}
+	return serve.ItemDTO{}, false
+}
+
+func skipReason(cr *cleanReport, suffix string) string {
+	for _, s := range cr.Skipped {
+		if strings.HasSuffix(s.ID, suffix) {
+			return s.Reason
+		}
+	}
+	return ""
+}
+
+func exists(path string) bool {
+	_, err := os.Lstat(path)
+	return err == nil
+}
+
+func TestParseArgsAcceptsFlagsAfterPositionals(t *testing.T) {
+	fs := flag.NewFlagSet("x", flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	js := fs.Bool("json", false, "")
+	var kinds stringList
+	fs.Var(&kinds, "kind", "")
+	pos, err := parseArgs(fs, []string{"--kind", "a", "/work", "--json", "--kind=b"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(pos) != 1 || pos[0] != "/work" || !*js || strings.Join(kinds, ",") != "a,b" {
+		t.Fatalf("pos=%v json=%v kinds=%v", pos, *js, kinds)
+	}
+	if _, err := parseArgs(fs, []string{"--nope"}); err == nil {
+		t.Fatal("an unknown flag must be an error")
+	}
+	if _, err := parseArgs(fs, []string{"--kind", ""}); err == nil {
+		t.Fatal("an empty value of a repeatable flag must be an error")
+	}
+}
+
+func TestAutoSkipReasonAgreesWithAutoSafeSelection(t *testing.T) {
+	items := []rules.Item{
+		{Label: "cache", Path: "/x/.npm", Tier: rules.Safe},
+		{Label: "brew cleanup", Tier: rules.Safe, Method: rules.Command, Command: []string{"brew"}},
+		{Label: "safe but trashed", Path: "/x/t", Tier: rules.Safe, Method: rules.Trash},
+		{Label: "userdata", Path: "/x/data", Tier: rules.Review},
+		{Label: "ssh", Path: "/x/.ssh", Tier: rules.Keep},
+	}
+	want := []string{"", "command", "command", "review", "keep"}
+	for i, it := range items {
+		got := autoSkipReason(it)
+		if got != want[i] {
+			t.Errorf("%s: reason %q, want %q", it.Label, got, want[i])
+		}
+		if auto := len(engine.AutoSafeSelection([]rules.Item{it})) == 1; auto != (got == "") {
+			t.Errorf("%s: autoSkipReason and engine.AutoSafeSelection disagree", it.Label)
+		}
+	}
+}
+
+func TestRootVersionAndUnknownCommand(t *testing.T) {
+	c := newTestCLI(t)
+	if code := c.run([]string{"--version"}); code != exitOK || !strings.HasPrefix(c.out.String(), "dscan "+version) {
+		t.Fatalf("--version: code=%d out=%q", code, c.out.String())
+	}
+	c = newTestCLI(t)
+	if code := c.run([]string{"projekts"}); code != exitUsage || !strings.Contains(c.errOut.String(), `unexpected argument "projekts"`) {
+		t.Fatalf("unknown command: code=%d stderr=%q", code, c.errOut.String())
+	}
+	c = newTestCLI(t)
+	if code := c.run([]string{"--frobnicate"}); code != exitUsage {
+		t.Fatalf("unknown flag: code=%d", code)
+	}
+	c = newTestCLI(t)
+	if code := c.run([]string{"--help"}); code != exitOK || !strings.Contains(c.errOut.String(), "usage: dscan ") {
+		t.Fatalf("--help: code=%d stderr=%q", code, c.errOut.String())
+	}
+}
+
+func TestRootJSONReportsWithoutCleaning(t *testing.T) {
+	c := newTestCLI(t)
+	mkfile(t, filepath.Join(c.home, ".npm", "blob"), 4000)
+	mkfile(t, filepath.Join(c.home, ".ssh", "id_rsa"), 2000)
+
+	if code := c.run([]string{"--json"}); code != exitOK {
+		t.Fatalf("code=%d stderr=%s", code, c.errOut.String())
+	}
+	doc := c.jsonOut(t)
+	if doc.Schema != 1 || doc.Command != "scan" || doc.Clean != nil || doc.Disk == nil {
+		t.Fatalf("doc = %+v", doc)
+	}
+	npm, ok := itemByID(doc, ".npm")
+	if !ok || npm.Tier != "SAFE" || npm.Bytes != 4000 {
+		t.Fatalf("~/.npm item = %+v ok=%v", npm, ok)
+	}
+	if ssh, ok := itemByID(doc, ".ssh"); !ok || ssh.Tier != "KEEP" || ssh.Selectable {
+		t.Fatalf("~/.ssh item = %+v ok=%v", ssh, ok)
+	}
+	if doc.Reclaimable != 4000 {
+		t.Errorf("reclaimable = %d, want 4000 (the SAFE cache only)", doc.Reclaimable)
+	}
+	if !exists(filepath.Join(c.home, ".npm")) {
+		t.Error("--json without --yes must not clean")
+	}
+}
+
+func TestRootYesCleansOnlySafeAndReportsSkips(t *testing.T) {
+	c := newTestCLI(t)
+	mkfile(t, filepath.Join(c.home, ".npm", "blob"), 4000)
+	mkfile(t, filepath.Join(c.home, ".ssh", "id_rsa"), 2000)
+	mkfile(t, filepath.Join(c.home, "BigProject", "clip"), 9000)
+
+	// dry run first: a plan, nothing removed
+	if code := c.run([]string{"--yes", "--dry-run", "--json"}); code != exitOK {
+		t.Fatalf("dry run code=%d stderr=%s", code, c.errOut.String())
+	}
+	dry := c.jsonOut(t).Clean
+	if dry == nil || !dry.DryRun || dry.Freed != 4000 || len(dry.Cleaned) != 1 {
+		t.Fatalf("dry-run clean = %+v", dry)
+	}
+	if !exists(filepath.Join(c.home, ".npm")) {
+		t.Fatal("--dry-run must not delete")
+	}
+
+	c.out.Reset()
+	if code := c.run([]string{"--yes", "--json"}); code != exitOK {
+		t.Fatalf("code=%d stderr=%s", code, c.errOut.String())
+	}
+	cr := c.jsonOut(t).Clean
+	if cr == nil || cr.DryRun || cr.Freed != 4000 || cr.Trashed != 0 || len(cr.Errors) != 0 {
+		t.Fatalf("clean = %+v", cr)
+	}
+	if exists(filepath.Join(c.home, ".npm")) {
+		t.Error("the SAFE cache should be gone")
+	}
+	if !exists(filepath.Join(c.home, "BigProject")) || !exists(filepath.Join(c.home, ".ssh")) {
+		t.Error("--yes must never touch REVIEW or KEEP items")
+	}
+	if got := skipReason(cr, "BigProject"); got != "review" {
+		t.Errorf("BigProject skip reason = %q, want review", got)
+	}
+	if got := skipReason(cr, ".ssh"); got != "keep" {
+		t.Errorf(".ssh skip reason = %q, want keep", got)
+	}
+}
+
+func TestRootYesTextKeepsTheSummaryLine(t *testing.T) {
+	c := newTestCLI(t)
+	mkfile(t, filepath.Join(c.home, ".npm", "blob"), 4000)
+	if code := c.run([]string{"--yes"}); code != exitOK {
+		t.Fatalf("code=%d", code)
+	}
+	if got := c.out.String(); got != "Freed 3.9KB across 1 items (0 skipped).\n" {
+		t.Fatalf("stdout = %q", got)
+	}
+}
+
+func TestRootWithoutATerminalPrintsTheListing(t *testing.T) {
+	c := newTestCLI(t)
+	mkfile(t, filepath.Join(c.home, ".npm", "blob"), 4000)
+	if code := c.run(nil); code != exitOK {
+		t.Fatalf("code=%d", code)
+	}
+	out := c.out.String()
+	if !strings.Contains(out, "SAFE") || !strings.Contains(out, filepath.Join(c.home, ".npm")) || !strings.Contains(out, "reclaimable (SAFE)") {
+		t.Fatalf("listing = %q", out)
+	}
+	if !exists(filepath.Join(c.home, ".npm")) {
+		t.Error("a listing must not clean")
+	}
+}
+
+func TestRootExcludeSkipsTheFolder(t *testing.T) {
+	c := newTestCLI(t)
+	mkfile(t, filepath.Join(c.home, ".npm", "blob"), 4000)
+	if code := c.run([]string{"--json", "--exclude", ".npm"}); code != exitOK { // relative to cwd (= home)
+		t.Fatalf("code=%d", code)
+	}
+	if _, ok := itemByID(c.jsonOut(t), ".npm"); ok {
+		t.Error("an excluded folder must not be listed")
+	}
+}
+
+func TestRootOnATerminalCleansWhatTheChecklistConfirms(t *testing.T) {
+	c := newTestCLI(t)
+	c.tty = true
+	mkfile(t, filepath.Join(c.home, ".npm", "blob"), 4000)
+	mkfile(t, filepath.Join(c.home, "BigProject", "clip"), 9000)
+	var offered []rules.Item
+	c.pick = func(cl checklist) ([]rules.Item, bool, error) {
+		offered = cl.items
+		if cl.risk != nil {
+			t.Error("the catalog scan has no risk check")
+		}
+		for _, it := range cl.items {
+			if strings.HasSuffix(it.Path, "BigProject") {
+				return []rules.Item{it}, true, nil
+			}
+		}
+		return nil, false, nil
+	}
+	if code := c.run(nil); code != exitOK {
+		t.Fatalf("code=%d stderr=%s", code, c.errOut.String())
+	}
+	if len(offered) < 2 {
+		t.Fatalf("checklist got %d items", len(offered))
+	}
+	if exists(filepath.Join(c.home, "BigProject")) {
+		t.Error("the confirmed REVIEW item should have gone to the (redirected) Trash")
+	}
+	if !exists(filepath.Join(c.home, ".npm")) {
+		t.Error("an item the user did not select must stay")
+	}
+	if !strings.HasPrefix(c.out.String(), "Freed ") {
+		t.Errorf("stdout = %q", c.out.String())
+	}
+}
+
+func TestChecklistNotConfirmedCleansNothing(t *testing.T) {
+	c := newTestCLI(t)
+	c.tty = true
+	mkfile(t, filepath.Join(c.home, ".npm", "blob"), 4000)
+	c.pick = func(cl checklist) ([]rules.Item, bool, error) {
+		for _, it := range cl.items {
+			if strings.HasSuffix(it.Path, ".npm") {
+				return []rules.Item{it}, false, nil // selected, then quit
+			}
+		}
+		return nil, false, nil
+	}
+	if code := c.run(nil); code != exitOK || c.out.Len() != 0 {
+		t.Fatalf("code=%d out=%q", code, c.out.String())
+	}
+	if !exists(filepath.Join(c.home, ".npm")) {
+		t.Error("quitting the checklist must not clean")
+	}
+}
+
+func TestRootHonoursTheDesktopExcludes(t *testing.T) {
+	c := newTestCLI(t)
+	mkfile(t, filepath.Join(c.home, ".npm", "blob"), 4000)
+	writeDesktopSettings(t, c.home, excluding(c.home))
+	if code := c.run([]string{"--json"}); code != exitOK {
+		t.Fatalf("code=%d stderr=%s", code, c.errOut.String())
+	}
+	if _, ok := itemByID(c.jsonOut(t), ".npm"); ok {
+		t.Error("a folder excluded in the desktop app must not be listed")
+	}
+	c.out.Reset()
+	if code := c.run([]string{"--json", "--no-settings"}); code != exitOK {
+		t.Fatalf("code=%d", code)
+	}
+	if _, ok := itemByID(c.jsonOut(t), ".npm"); !ok {
+		t.Error("--no-settings should ignore the saved excludes")
+	}
+}
+
+func TestUnreadableSettingsWarnButStillList(t *testing.T) {
+	c := newTestCLI(t)
+	mkfile(t, filepath.Join(c.home, ".npm", "blob"), 4000)
+	writeDesktopSettings(t, c.home, `{"excludes":`)
+	if code := c.run([]string{"--json"}); code != exitOK {
+		t.Fatalf("code=%d", code)
+	}
+	c.jsonOut(t) // the warning must not pollute stdout
+	if !strings.Contains(c.errOut.String(), "excluded folders unknown") {
+		t.Errorf("stderr = %q", c.errOut.String())
+	}
+
+	c.tty = true
+	var warning string
+	c.pick = func(cl checklist) ([]rules.Item, bool, error) {
+		warning = cl.warning
+		return nil, false, nil
+	}
+	if code := c.run(nil); code != exitOK || !strings.Contains(warning, "excluded folders unknown") {
+		t.Fatalf("code=%d checklist warning=%q", code, warning)
+	}
+
+	c.out.Reset()
+	if code := c.run([]string{"--yes", "--json"}); code != exitError || c.out.Len() != 0 {
+		t.Fatalf("--yes with unknown excludes: code=%d stdout=%q", code, c.out.String())
+	}
+	if !exists(filepath.Join(c.home, ".npm")) {
+		t.Error("nothing may be cleaned while the excludes are unknown")
+	}
+}
+
+func TestExcludesMatchThroughSymlinksAndTilde(t *testing.T) {
+	c := newTestCLI(t)
+	work := filepath.Join(c.home, "work")
+	mkfile(t, filepath.Join(work, "secret", "f"), 1)
+	link := filepath.Join(c.home, "link")
+	if err := os.Symlink(work, link); err != nil {
+		t.Fatal(err)
+	}
+	has := func(ex []string, want string) bool {
+		for _, x := range ex {
+			if x == want {
+				return true
+			}
+		}
+		return false
+	}
+	secret := filepath.Join(work, "secret")
+	if ex := excludesUnder(link, []string{secret}); !has(ex, secret) || !has(ex, filepath.Join(link, "secret")) {
+		t.Errorf("exclude seen from a symlinked root = %v", ex)
+	}
+	if ex := excludesUnder(filepath.Join(link, "secret"), []string{work}); !has(ex, filepath.Join(link, "secret")) {
+		t.Errorf("a root inside an exclude must be excluded itself: %v", ex)
+	}
+	if got := c.absPath("~/work"); got != work {
+		t.Errorf("absPath(~/work) = %q", got)
+	}
+}
+
+func TestRootRecordsHistory(t *testing.T) {
+	c := newTestCLI(t)
+	c.hist = history.Open(t.TempDir())
+	mkfile(t, filepath.Join(c.home, ".npm", "blob"), 4000)
+	c.run([]string{"--json", "--exclude", "Movies"}) // partial view: no snapshot
+	c.run([]string{"--yes", "--dry-run"})            // snapshot, no clean
+	cleans, scans := c.hist.Load()
+	if len(cleans) != 0 || len(scans) != 1 || scans[0].Source != "cli" || scans[0].Reclaimable != 4000 {
+		t.Fatalf("cleans=%+v scans=%+v", cleans, scans)
+	}
+	c.run([]string{"--yes"})
+	if cleans, _ = c.hist.Load(); len(cleans) != 1 || cleans[0].Tab != "cleanup" || cleans[0].Freed != 4000 {
+		t.Fatalf("cleans=%+v", cleans)
+	}
+}
+
+// --yes --json reports what was really removed, like the app and dscan history,
+// not the size the scan saw.
+func TestRootYesJSONCountsOnlyWhatWasRemoved(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores permission bits")
+	}
+	c := newTestCLI(t)
+	npm := filepath.Join(c.home, ".npm")
+	mkfile(t, filepath.Join(npm, "blob"), 4000)
+	if err := os.Chmod(npm, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(npm, 0o755) })
+	if code := c.run([]string{"--yes", "--json"}); code != exitOK {
+		t.Fatalf("code=%d stderr=%s", code, c.errOut.String())
+	}
+	if cr := c.jsonOut(t).Clean; cr == nil || cr.Freed != 0 || len(cr.Errors) != 0 {
+		t.Fatalf("nothing could be removed, got %+v", cr)
+	}
+}
+
+// Opening the store imports the desktop app's old log, so a command that stores
+// nothing must not open it.
+func TestHistoryIsOpenedOnlyToStoreSomething(t *testing.T) {
+	c := newTestCLI(t)
+	for _, args := range [][]string{
+		{"--version"}, {"--help"}, {"--frobnicate"}, {"projekts"},
+		{"--yes", "--settings", filepath.Join(c.home, "gone.json")}, // refused
+		{"--json", "--exclude", "Movies"},                           // partial view, nothing cleaned
+	} {
+		c.run(args)
+		if c.opened != 0 {
+			t.Fatalf("%v opened the history", args)
+		}
+	}
+	if c.run([]string{"--json"}); c.opened != 1 {
+		t.Errorf("a full scan stores a snapshot: opened %d times", c.opened)
+	}
+}
+
+func TestYesRefusesWhenHomeIsUnknown(t *testing.T) {
+	for _, args := range [][]string{{"--yes"}, {"--yes", "--no-settings"}} {
+		cli := newTestCLI(t)
+		cli.home = ""
+		if code := cli.run(args); code != exitError || cli.out.Len() != 0 {
+			t.Errorf("%v: code = %d, stdout = %q", args, code, cli.out.String())
+		}
+		if got := cli.errOut.String(); !strings.Contains(got, "refusing to clean: home directory unknown") {
+			t.Errorf("%v: stderr = %q", args, got)
+		}
+	}
+}
+
+// A settings list with some bad entries comes back partial, with an error. No
+// unattended clean may run on it; a person still gets the good entries.
+func TestPartialExcludesNeverCleanUnattended(t *testing.T) {
+	for name, bad := range map[string]string{"null": `null`, "relative": `"x"`, "root": `"/"`} {
+		t.Run(name, func(t *testing.T) {
+			c := newTestCLI(t)
+			c.hist = history.Open(t.TempDir())
+			npm := filepath.Join(c.home, ".npm")
+			big := filepath.Join(c.home, "BigProject")
+			mkfile(t, filepath.Join(npm, "blob"), 4000)
+			mkfile(t, filepath.Join(big, "clip"), 9000)
+			writeDesktopSettings(t, c.home, `{"excludes":["`+big+`",`+bad+`]}`)
+
+			for _, args := range [][]string{{"--yes"}, {"--yes", "--json"}, {"--yes", "--dry-run"}} {
+				if code := c.run(args); code != exitError || c.out.Len() != 0 {
+					t.Errorf("%v: code=%d stdout=%q", args, code, c.out.String())
+				}
+			}
+			if !exists(npm) || c.opened != 0 {
+				t.Fatalf("a refused --yes cleaned or opened the history: npm=%v opened=%d", exists(npm), c.opened)
+			}
+
+			if code := c.run([]string{"--json"}); code != exitOK {
+				t.Fatalf("code=%d", code)
+			}
+			doc := c.jsonOut(t)
+			if _, ok := itemByID(doc, "BigProject"); ok {
+				t.Error("the good entry of a partial list must still be honoured")
+			}
+			c.tty = true
+			c.pick = func(cl checklist) ([]rules.Item, bool, error) {
+				if _, ok := findByPathSuffix(cl.items, "BigProject"); ok {
+					t.Error("checklist offers an excluded folder")
+				}
+				if !strings.Contains(cl.warning, "excluded folders unknown") {
+					t.Errorf("warning = %q", cl.warning)
+				}
+				return nil, false, nil
+			}
+			c.run(nil)
+			if c.opened != 0 {
+				t.Error("no snapshot may be stored while the excludes are unknown")
+			}
+		})
+	}
+}
+
+// Without a working directory a relative --exclude cannot be made absolute, and
+// would silently protect nothing.
+func TestExcludeThatCannotBeResolvedIsRefused(t *testing.T) {
+	c := newTestCLI(t)
+	c.cwd = ""
+	mkfile(t, filepath.Join(c.home, ".npm", "blob"), 4000)
+	if code := c.run([]string{"--yes", "--exclude", ".npm"}); code != exitError || c.out.Len() != 0 {
+		t.Fatalf("code=%d stdout=%q", code, c.out.String())
+	}
+	if !exists(filepath.Join(c.home, ".npm")) {
+		t.Fatal("cleaned a folder the user tried to exclude")
+	}
+}

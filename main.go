@@ -14,8 +14,6 @@ import (
 	"strings"
 	"time"
 
-	tea "github.com/charmbracelet/bubbletea"
-
 	"github.com/gor3a/disk-scan/internal/clean"
 	"github.com/gor3a/disk-scan/internal/engine"
 	"github.com/gor3a/disk-scan/internal/history"
@@ -24,15 +22,10 @@ import (
 	"github.com/gor3a/disk-scan/internal/serve"
 )
 
+// version is rewritten by scripts/release_lib.sh (set_go_version), which needs
+// this tab-indented `version = "x.y.z"` line inside a var block.
 var (
-	flagSystem  = flag.Bool("system", false, "also scan system dirs (slow/permissioned)")
-	flagDryRun  = flag.Bool("dry-run", false, "preview actions without deleting")
-	flagYes     = flag.Bool("yes", false, "non-interactive: clean all SAFE items (caches/build) without the TUI; skips REVIEW/KEEP and tool-commands")
-	flagVersion = flag.Bool("version", false, "print version and exit")
-	// flagSettings and flagNoSettings choose the excluded folders.
-	flagSettings   = flag.String("settings", "", "`path` to a desktop app settings.json whose excluded folders are never scanned or cleaned (default: the desktop app's own file, if present)")
-	flagNoSettings = flag.Bool("no-settings", false, "ignore the desktop app's settings file and its excluded folders")
-	version        = "0.9.0"
+	version = "0.9.0"
 )
 
 // isServeMode reports whether dscan was invoked as `dscan serve` (the headless
@@ -63,11 +56,11 @@ func newCleanupScan(items []rules.Item, source, home string, started time.Time) 
 
 // recordClean logs a clean that really ran. Dry runs and cleans that found
 // nothing to act on are not history.
-func recordClean(hist *history.Store, res clean.Result, source string, dry bool, now time.Time) {
+func recordClean(hist *history.Store, res clean.Result, source, tab string, dry bool, now time.Time) {
 	if dry || hist == nil {
 		return
 	}
-	if c := history.NewClean(res, source, "cleanup", now); c.Count > 0 {
+	if c := history.NewClean(res, source, tab, now); c.Count > 0 {
 		_ = hist.RecordClean(c)
 	}
 }
@@ -430,47 +423,6 @@ func runNotifyArgs(args []string, open func() *history.Store) {
 	runNotify(*autoClean, *settings, given, *noSettings, open())
 }
 
-// runYes is the non-interactive mode: clean the regenerable SAFE items. It
-// refuses to scan or clean when the excluded folders are unknown. History is
-// written last, so a stuck holder of its lock delays neither the clean nor the
-// result.
-func runYes(home string, system, dryRun bool, settingsPath string, settingsGiven, noSettings bool, hist *history.Store) error {
-	excludes, err := cliExcludes(home, settingsPath, settingsGiven, noSettings)
-	if errors.Is(err, errNoHome) {
-		return fmt.Errorf("refusing to clean: %w", err)
-	}
-	if err != nil {
-		return fmt.Errorf("excluded folders unknown, refusing to clean (fix the settings file or pass --no-settings): %w", err)
-	}
-	started := time.Now()
-	items := engine.ScanAll(runtime.GOOS, home, system, nil, nil, excludes)
-	snap := newCleanupScan(items, "cli", home, started)
-	res := clean.Run(engine.AutoSafeSelection(items), clean.Options{DryRun: dryRun})
-	finished := time.Now()
-	report(res, dryRun)
-	_ = hist.RecordScan(snap)
-	recordClean(hist, res, "cli", dryRun, finished)
-	return nil
-}
-
-// scanForChecklist scans for the interactive checklist. If the excluded folders
-// are unknown it warns and returns no snapshot: the scan may cover one of them,
-// and nothing from it may be stored.
-func scanForChecklist(home string, system bool, settingsPath string, settingsGiven, noSettings bool) (items []rules.Item, snap *history.Scan, warning string) {
-	excludes, err := cliExcludes(home, settingsPath, settingsGiven, noSettings)
-	if err != nil {
-		warning = "WARNING: excluded folders unknown, protected folders may be listed: " + err.Error()
-		fmt.Fprintln(os.Stderr, "dscan:", warning)
-	}
-	started := time.Now()
-	items = engine.ScanAll(runtime.GOOS, home, system, nil, nil, excludes)
-	if err != nil {
-		return items, nil, warning
-	}
-	sc := newCleanupScan(items, "cli", home, started)
-	return items, &sc, ""
-}
-
 func main() {
 	if isServeMode(os.Args) {
 		home, _ := os.UserHomeDir()
@@ -504,71 +456,21 @@ func main() {
 		return
 	}
 
-	flag.Parse()
-	if *flagVersion {
-		fmt.Println("dscan", version)
-		return
-	}
-	// Parsing stops at the first stray argument, so later flags such as
-	// --settings or --dry-run would be silently ignored.
-	if flag.NArg() > 0 {
-		fmt.Fprintf(os.Stderr, "dscan: unexpected argument %q\n", flag.Arg(0))
-		os.Exit(2)
-	}
-	home, _ := os.UserHomeDir()
-	settingsGiven := false
-	flag.Visit(func(f *flag.Flag) { settingsGiven = settingsGiven || f.Name == "settings" })
-
-	// Non-interactive mode: clean the regenerable SAFE items and exit. Useful
-	// for scripts/CI and any context without a TTY.
-	if *flagYes {
-		if err := runYes(home, *flagSystem, *flagDryRun, *flagSettings, settingsGiven, *flagNoSettings, openHistory()); err != nil {
-			fmt.Fprintln(os.Stderr, "dscan:", err)
-			os.Exit(1)
-		}
-		return
-	}
-
-	items, snap, warning := scanForChecklist(home, *flagSystem, *flagSettings, settingsGiven, *flagNoSettings)
-	m := newProgram(items)
-	m.warning = warning
-	final, err := tea.NewProgram(m).Run()
-
-	// History is opened and written only after the clean and its report.
-	recordSnapshot := func() *history.Store {
-		hist := openHistory()
-		// A checklist left open for a day must not displace newer scans.
-		if snap != nil && time.Now().Unix()-snap.At < 86400 {
-			_ = hist.RecordScan(*snap)
-		}
-		return hist
-	}
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		recordSnapshot()
-		os.Exit(1)
-	}
-	pm := final.(*programModel)
-	if !pm.confirmed {
-		recordSnapshot()
-		return
-	}
-	res := clean.Run(pm.model.Selected(), clean.Options{DryRun: *flagDryRun})
-	finished := time.Now()
-	report(res, *flagDryRun)
-	recordClean(recordSnapshot(), res, "cli", *flagDryRun, finished)
+	os.Exit(newCLIEnv().run(os.Args[1:]))
 }
 
-func report(res clean.Result, dry bool) {
+// printSummary reports a finished clean: one line on stdout, one line per
+// failed item on stderr.
+func printSummary(stdout, stderr io.Writer, res clean.Result, dry bool) {
 	verb := "Freed"
 	if dry {
 		verb = "Would free"
 	}
-	fmt.Printf("%s %s across %d items (%d skipped).\n",
+	fmt.Fprintf(stdout, "%s %s across %d items (%d skipped).\n",
 		verb, humized(res.FreedBytesOrPlanned(dry)), len(res.Actions), len(res.Skipped))
 	for _, a := range res.Actions {
 		if a.Err != nil {
-			fmt.Fprintf(os.Stderr, "  ! %s: %v\n", a.Item.Label, a.Err)
+			fmt.Fprintf(stderr, "  ! %s: %v\n", a.Item.Label, a.Err)
 		}
 	}
 }

@@ -108,6 +108,26 @@ func newProgram(items []rules.Item) *programModel {
 	return &programModel{model: tui.New(items), labelWidth: width}
 }
 
+// checklist is what a command hands to the interactive screen.
+type checklist struct {
+	items   []rules.Item
+	risk    func(context.Context, []rules.Item) []string // see programModel.risk; may be nil
+	warning string
+}
+
+// pickInteractive runs the checklist on the terminal and returns the items the
+// user selected and whether they confirmed the clean.
+func pickInteractive(c checklist) ([]rules.Item, bool, error) {
+	m := newProgram(c.items)
+	m.risk, m.warning = c.risk, c.warning
+	final, err := tea.NewProgram(m).Run()
+	if err != nil {
+		return nil, false, err
+	}
+	pm := final.(*programModel)
+	return pm.model.Selected(), pm.confirmed, nil
+}
+
 func (m *programModel) Init() tea.Cmd { return nil }
 
 func (m *programModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {

@@ -1,0 +1,271 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"io"
+	"time"
+
+	"github.com/gor3a/disk-scan/internal/clean"
+	"github.com/gor3a/disk-scan/internal/engine"
+	"github.com/gor3a/disk-scan/internal/history"
+	"github.com/gor3a/disk-scan/internal/rules"
+	"github.com/gor3a/disk-scan/internal/serve"
+)
+
+// row is one scanned item in the three forms a command needs.
+type row struct {
+	item  rules.Item    // what clean.Run acts on
+	dto   serve.ItemDTO // what --json prints (the sidecar's wire shape)
+	label string        // what the checklist and messages show
+}
+
+// scanResult is a finished scan, ready for any output mode.
+type scanResult struct {
+	command     string // scan | projects | toolchains
+	tab         string // the history tab a clean is recorded under
+	root        string // projects: the folder searched
+	disk        *engine.Disk
+	rows        []row
+	reclaimable int64
+	text        func(w io.Writer, s scanResult) // the plain-text listing
+	warning     string                          // shown in the checklist, e.g. unreadable settings
+	snap        *history.Scan                   // history snapshot to store; nil stores none
+}
+
+func (e *cliEnv) disk(path string) *engine.Disk {
+	d, err := engine.DiskUsage(path)
+	if err != nil {
+		return nil
+	}
+	return &d
+}
+
+// scanCatalog is the Clean up scan: catalog caches plus the largest items.
+func (e *cliEnv) scanCatalog(system bool, excludes []string) scanResult {
+	items := engine.ScanAll(e.goos, e.home, system, nil, nil, excludes)
+	res := scanResult{command: "scan", tab: "cleanup", disk: e.disk(e.home), text: catalogText}
+	for _, it := range items {
+		res.rows = append(res.rows, row{item: it, dto: serve.ToDTO(it), label: it.Label})
+	}
+	for _, it := range engine.AutoSafeSelection(items) {
+		res.reclaimable += it.Bytes
+	}
+	return res
+}
+
+func catalogText(w io.Writer, s scanResult) {
+	if len(s.rows) == 0 {
+		fmt.Fprintln(w, "Nothing found.")
+		return
+	}
+	for _, r := range s.rows {
+		fmt.Fprintf(w, "%-6s %9s  %s", r.dto.Tier, humized(r.dto.Bytes), r.label)
+		if r.dto.Path != "" && r.dto.Path != r.label {
+			fmt.Fprintf(w, "  %s", r.dto.Path)
+		}
+		if why := r.item.Reason(); why != "" {
+			fmt.Fprintf(w, "  (%s)", why)
+		}
+		fmt.Fprintln(w)
+	}
+	fmt.Fprintf(w, "\n%s · %s reclaimable (SAFE)\n", count(len(s.rows), "item"), humized(s.reclaimable))
+}
+
+// count renders "1 item" / "3 items".
+func count(n int, noun string) string {
+	if n == 1 {
+		return "1 " + noun
+	}
+	return fmt.Sprintf("%d %ss", n, noun)
+}
+
+// report is the single JSON document `--json` prints. Items use the sidecar's
+// wire shape (serve.ItemDTO), so the CLI and the desktop protocol describe an
+// item identically.
+type report struct {
+	Schema      int             `json:"schema"`  // 1; bumped only on a breaking change
+	Command     string          `json:"command"` // scan | projects | toolchains
+	Root        string          `json:"root,omitempty"`
+	Disk        *engine.Disk    `json:"disk,omitempty"`
+	Items       []serve.ItemDTO `json:"items"`
+	Reclaimable int64           `json:"reclaimable"`
+	Clean       *cleanReport    `json:"clean,omitempty"` // present only with --yes
+}
+
+// cleanReport is what `--yes` did (or, with --dry-run, would do).
+type cleanReport struct {
+	DryRun  bool         `json:"dryRun"`
+	Freed   int64        `json:"freed"`   // bytes really hard-deleted (planned, with --dry-run)
+	Trashed int64        `json:"trashed"` // bytes moved to the Trash (always 0 with --yes)
+	Cleaned []string     `json:"cleaned"` // item ids
+	Skipped []skipped    `json:"skipped"`
+	Errors  []cleanError `json:"errors"`
+}
+
+type skipped struct {
+	ID     string `json:"id"`
+	Reason string `json:"reason"` // review | keep | command
+}
+
+type cleanError struct {
+	ID      string `json:"id"`
+	Message string `json:"message"`
+}
+
+// autoSkipReason says why --yes leaves an item alone, or "" when it cleans it.
+// It must agree with engine.AutoSafeSelection, which stays the single
+// definition of the unattended set (a test pins the two together).
+func autoSkipReason(it rules.Item) string {
+	switch {
+	case it.Tier == rules.Keep:
+		return "keep"
+	case it.Tier == rules.Review:
+		return "review"
+	case it.Path == "" || it.EffectiveMethod() != rules.Remove:
+		return "command"
+	}
+	return ""
+}
+
+// finish turns a scan into the requested outcome:
+//
+//	--yes          clean the SAFE items without asking, then report
+//	--json         print the report and stop
+//	a terminal     open the checklist; clean what the user confirms
+//	anything else  print the plain-text listing
+//
+// History is opened and written last, whatever the outcome: storing takes the
+// history lock, and a stuck holder must delay neither a clean nor its result.
+func (e *cliEnv) finish(s scanResult, m modeFlags) int {
+	var ran cleanRun // stays empty when nothing was cleaned
+	code := exitOK
+	switch {
+	case m.yes:
+		ran, code = e.autoClean(s, m)
+	case m.json:
+		code = e.writeJSON(s, nil)
+	case e.tty && len(s.rows) > 0:
+		ran, code = e.interactive(s, m)
+	default:
+		s.text(e.stdout, s)
+	}
+	e.record(s, ran)
+	return code
+}
+
+// cleanRun is a finished clean, as history needs it.
+type cleanRun struct {
+	res clean.Result
+	dry bool
+	at  time.Time // when it finished
+}
+
+// record stores the scan's snapshot and the clean. It does not open the store
+// when there is nothing to put in it.
+func (e *cliEnv) record(s scanResult, ran cleanRun) {
+	// A checklist left open for a day must not displace newer scans.
+	snap := s.snap != nil && e.now().Unix()-s.snap.At < 86400
+	if !snap && (ran.dry || len(ran.res.Actions) == 0) {
+		return
+	}
+	hist := e.openHist()
+	if snap {
+		_ = hist.RecordScan(*s.snap)
+	}
+	recordClean(hist, ran.res, "cli", s.tab, ran.dry, ran.at)
+}
+
+func (e *cliEnv) writeJSON(s scanResult, cr *cleanReport) int {
+	doc := report{
+		Schema: 1, Command: s.command, Root: s.root, Disk: s.disk,
+		Items: make([]serve.ItemDTO, 0, len(s.rows)), Reclaimable: s.reclaimable, Clean: cr,
+	}
+	for _, r := range s.rows {
+		doc.Items = append(doc.Items, r.dto)
+	}
+	enc := json.NewEncoder(e.stdout)
+	enc.SetIndent("", "  ")
+	if err := enc.Encode(doc); err != nil {
+		fmt.Fprintln(e.stderr, "error:", err)
+		return exitError
+	}
+	if cr != nil && len(cr.Errors) > 0 {
+		return exitError
+	}
+	return exitOK
+}
+
+// autoClean is --yes: clean engine.AutoSafeSelection of the scan, nothing else.
+func (e *cliEnv) autoClean(s scanResult, m modeFlags) (cleanRun, int) {
+	cr := &cleanReport{DryRun: m.dryRun, Cleaned: []string{}, Skipped: []skipped{}, Errors: []cleanError{}}
+	var sel []row
+	for _, r := range s.rows {
+		if reason := autoSkipReason(r.item); reason != "" {
+			cr.Skipped = append(cr.Skipped, skipped{ID: r.dto.ID, Reason: reason})
+			continue
+		}
+		sel = append(sel, r)
+	}
+
+	items := make([]rules.Item, 0, len(sel))
+	for _, r := range sel {
+		items = append(items, r.item)
+	}
+	res := clean.Run(items, clean.Options{DryRun: m.dryRun})
+	ran := cleanRun{res: res, dry: m.dryRun, at: e.now()}
+	// Every selected item is selectable, so Actions lines up with sel.
+	for i, a := range res.Actions {
+		id := sel[i].dto.ID
+		if a.Err != nil {
+			cr.Errors = append(cr.Errors, cleanError{ID: id, Message: a.Err.Error()})
+			continue
+		}
+		cr.Cleaned = append(cr.Cleaned, id)
+	}
+	if m.dryRun {
+		cr.Freed = res.FreedBytesOrPlanned(true)
+	} else {
+		// The figures the app and `dscan history` show: not counting what was
+		// already gone or what the OS refused to delete.
+		rec := history.NewClean(res, "cli", s.tab, ran.at)
+		cr.Freed, cr.Trashed = rec.Freed, rec.Trashed
+	}
+
+	if m.json {
+		return ran, e.writeJSON(s, cr)
+	}
+	printSummary(e.stdout, e.stderr, res, m.dryRun)
+	if len(cr.Errors) > 0 {
+		return ran, exitError
+	}
+	return ran, exitOK
+}
+
+// interactive opens the checklist over the scan with nothing pre-selected and
+// cleans what the user confirms.
+func (e *cliEnv) interactive(s scanResult, m modeFlags) (cleanRun, int) {
+	items := make([]rules.Item, 0, len(s.rows))
+	for _, r := range s.rows {
+		it := r.item
+		it.Label = r.label
+		items = append(items, it)
+	}
+	sel, confirmed, err := e.pick(checklist{items: items, warning: s.warning})
+	if err != nil {
+		fmt.Fprintln(e.stderr, "error:", err)
+		return cleanRun{}, exitError
+	}
+	if !confirmed {
+		return cleanRun{}, exitOK
+	}
+	res := clean.Run(sel, clean.Options{DryRun: m.dryRun})
+	ran := cleanRun{res: res, dry: m.dryRun, at: e.now()}
+	printSummary(e.stdout, e.stderr, res, m.dryRun)
+	for _, a := range res.Actions {
+		if a.Err != nil {
+			return ran, exitError
+		}
+	}
+	return ran, exitOK
+}

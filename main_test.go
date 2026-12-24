@@ -662,10 +662,23 @@ func TestRunYes(t *testing.T) {
 			home, blob := fixtureHome(t)
 			path, given, ignore := c.setup(t, home)
 
-			err := runYes(home, false, false, path, given, ignore, nil)
+			args := []string{"--yes"}
+			if given {
+				args = append(args, "--settings", path)
+			}
+			if ignore {
+				args = append(args, "--no-settings")
+			}
+			cli := newTestCLIAt(t, home)
 
-			if (err != nil) != c.wantErr {
-				t.Errorf("err = %v, wantErr %v", err, c.wantErr)
+			code := cli.run(args)
+
+			want := exitOK
+			if c.wantErr {
+				want = exitError
+			}
+			if code != want {
+				t.Errorf("code = %d, want %d (stderr %s)", code, want, cli.errOut.String())
 			}
 			_, statErr := os.Stat(blob)
 			if cleaned := os.IsNotExist(statErr); cleaned != c.cleaned {
@@ -808,9 +821,9 @@ func TestRecordScanAndClean(t *testing.T) {
 		t.Fatalf("returned snapshot wrong: %+v", sc)
 	}
 	res := clean.Result{Actions: []clean.Action{{Item: items[0], Method: rules.Remove}}}
-	recordClean(hist, res, "cli", true, now)             // dry run: nothing
-	recordClean(hist, clean.Result{}, "cli", false, now) // nothing attempted: nothing
-	recordClean(hist, res, "cli", false, now)
+	recordClean(hist, res, "cli", "cleanup", true, now)             // dry run: nothing
+	recordClean(hist, clean.Result{}, "cli", "cleanup", false, now) // nothing attempted: nothing
+	recordClean(hist, res, "cli", "cleanup", false, now)
 
 	cleans, scans := hist.Load()
 	if len(scans) != 1 || len(cleans) != 1 {
@@ -949,78 +962,132 @@ func TestHistoryArguments(t *testing.T) {
 
 func TestRunYesRecords(t *testing.T) {
 	home, blob := fixtureHome(t)
-	hist := history.Open(t.TempDir())
+	cli := newTestCLIAt(t, home)
+	cli.hist = history.Open(t.TempDir())
 
-	if err := runYes(home, false, true, "", false, false, hist); err != nil {
-		t.Fatal(err)
+	if code := cli.run([]string{"--yes", "--dry-run"}); code != exitOK {
+		t.Fatalf("code=%d stderr=%s", code, cli.errOut.String())
 	}
 	if _, err := os.Stat(blob); err != nil {
 		t.Fatalf("dry run must not delete: %v", err)
 	}
-	if cleans, scans := hist.Load(); len(scans) != 1 || len(cleans) != 0 {
+	if cleans, scans := cli.hist.Load(); len(scans) != 1 || len(cleans) != 0 {
 		t.Fatalf("dry run: want 1 snapshot and no clean, got %d and %d", len(scans), len(cleans))
 	}
 
-	if err := runYes(home, false, false, "", false, false, hist); err != nil {
-		t.Fatal(err)
+	if code := cli.run([]string{"--yes"}); code != exitOK {
+		t.Fatalf("code=%d stderr=%s", code, cli.errOut.String())
 	}
-	if cleans, _ := hist.Load(); len(cleans) != 1 || cleans[0].Source != "cli" {
+	if cleans, _ := cli.hist.Load(); len(cleans) != 1 || cleans[0].Source != "cli" || cleans[0].Tab != "cleanup" {
 		t.Fatalf("real run: want 1 cli clean, got %+v", cleans)
 	}
 }
 
-// The clean and its result must not wait for a process stuck on the history lock.
-func TestRunYesCleansAndReportsWhileHistoryLocked(t *testing.T) {
-	home, blob := fixtureHome(t)
-	dir := t.TempDir()
-	release := holdHistoryLock(t, dir)
-	hist := history.Open(dir)
-	stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer stdout.Close()
-	real := os.Stdout
-	os.Stdout = stdout
+// The clean and its result must not wait for a process stuck on the history
+// lock, neither with --yes nor from the checklist.
+func TestCleanAndReportWhileHistoryLocked(t *testing.T) {
+	for _, tty := range []bool{false, true} {
+		t.Run(fmt.Sprintf("checklist=%v", tty), func(t *testing.T) {
+			home, blob := fixtureHome(t)
+			dir := t.TempDir()
+			release := holdHistoryLock(t, dir)
+			stdout, err := os.Create(filepath.Join(t.TempDir(), "stdout"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer stdout.Close()
+			cli := newTestCLIAt(t, home)
+			cli.hist = history.Open(dir)
+			cli.stdout = stdout // a file: read below while the command is running
+			args := []string{"--yes"}
+			if tty {
+				args, cli.tty = nil, true
+				cli.pick = func(cl checklist) ([]rules.Item, bool, error) {
+					it, ok := findByPathSuffix(cl.items, ".npm")
+					return []rules.Item{it}, ok, nil
+				}
+			}
 
-	errc := make(chan error, 1)
-	go func() { errc <- runYes(home, false, false, "", false, false, hist) }()
-	cleaned, reported := false, false
-	for deadline := time.Now().Add(5 * time.Second); !(cleaned && reported) && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
-		_, statErr := os.Stat(blob)
-		cleaned = os.IsNotExist(statErr)
-		out, _ := os.ReadFile(stdout.Name())
-		reported = strings.Contains(string(out), "Freed ")
-	}
-	release()
-	runErr := <-errc
-	os.Stdout = real
+			codec := make(chan int, 1)
+			go func() { codec <- cli.run(args) }()
+			cleaned, reported := false, false
+			for deadline := time.Now().Add(5 * time.Second); !(cleaned && reported) && time.Now().Before(deadline); time.Sleep(10 * time.Millisecond) {
+				_, statErr := os.Stat(blob)
+				cleaned = os.IsNotExist(statErr)
+				out, _ := os.ReadFile(stdout.Name())
+				reported = strings.Contains(string(out), "Freed ")
+			}
+			release()
 
-	if runErr != nil {
-		t.Fatal(runErr)
-	}
-	if !cleaned || !reported {
-		t.Errorf("--yes waited for the history lock: cleaned=%v reported=%v", cleaned, reported)
-	}
-	cleans, scans := hist.Load()
-	if len(cleans) != 1 || len(scans) != 1 || len(scans[0].Items) != 1 {
-		t.Errorf("both records should be written once the lock is free: %+v and %+v", scans, cleans)
+			if code := <-codec; code != exitOK {
+				t.Fatalf("code=%d stderr=%s", code, cli.errOut.String())
+			}
+			if !cleaned || !reported {
+				t.Errorf("waited for the history lock: cleaned=%v reported=%v", cleaned, reported)
+			}
+			cleans, scans := cli.hist.Load()
+			if len(cleans) != 1 || len(scans) != 1 || len(scans[0].Items) != 1 {
+				t.Errorf("both records should be written once the lock is free: %+v and %+v", scans, cleans)
+			}
+		})
 	}
 }
 
-// With the excluded folders unknown, the checklist still opens (with a warning)
-// but its scan may cover one of them, so there is no snapshot to store.
-func TestScanForChecklist(t *testing.T) {
+// With the excluded folders unknown every mode but --yes still runs (with a
+// warning), but its scan may cover one of them, so no snapshot is stored. What
+// a person then confirms in the checklist is still a clean, and is recorded.
+func TestUnknownExcludesStoreNoSnapshot(t *testing.T) {
 	home, _ := fixtureHome(t)
-	items, snap, warning := scanForChecklist(home, false, "", false, false)
-	if len(items) == 0 || warning != "" || snap == nil || snap.Source != "cli" || len(snap.Items) != 1 {
-		t.Errorf("known excludes: items=%d snap=%+v warning=%q", len(items), snap, warning)
-	}
-
 	writeDesktopSettings(t, home, `{"excludes":`)
-	items, snap, warning = scanForChecklist(home, false, "", false, false)
-	if len(items) == 0 || snap != nil || !strings.Contains(warning, "excluded folders unknown") {
-		t.Errorf("unknown excludes: items=%d snap=%+v warning=%q", len(items), snap, warning)
+	cli := newTestCLIAt(t, home)
+	cli.hist = history.Open(t.TempDir())
+
+	for _, args := range [][]string{{"--json"}, nil} {
+		if code := cli.run(args); code != exitOK || !strings.Contains(cli.errOut.String(), "excluded folders unknown") {
+			t.Errorf("%v: code=%d stderr=%q", args, code, cli.errOut.String())
+		}
+	}
+	confirm := false
+	cli.tty = true
+	cli.pick = func(cl checklist) ([]rules.Item, bool, error) {
+		it, ok := findByPathSuffix(cl.items, ".npm")
+		if !ok || !strings.Contains(cl.warning, "excluded folders unknown") {
+			t.Errorf("checklist: listed=%v warning=%q", ok, cl.warning)
+		}
+		return []rules.Item{it}, ok && confirm, nil
+	}
+	cli.run(nil)
+	if cli.opened != 0 {
+		t.Errorf("nothing to store, but the history was opened %d times", cli.opened)
+	}
+	confirm = true
+	cli.run(nil)
+	if cleans, scans := cli.hist.Load(); len(cleans) != 1 || len(scans) != 0 {
+		t.Errorf("want the confirmed clean and no snapshot, got %+v and %+v", cleans, scans)
+	}
+}
+
+// Quitting the checklist still leaves the snapshot of its scan, unless it was
+// open so long that the snapshot could displace a newer one.
+func TestChecklistSnapshot(t *testing.T) {
+	for open, want := range map[time.Duration]int{time.Hour: 1, 25 * time.Hour: 0} {
+		home, _ := fixtureHome(t)
+		cli := newTestCLIAt(t, home)
+		cli.hist = history.Open(t.TempDir())
+		clock := time.Now()
+		cli.now = func() time.Time { return clock }
+		cli.tty = true
+		cli.pick = func(checklist) ([]rules.Item, bool, error) {
+			clock = clock.Add(open)
+			return nil, false, nil
+		}
+		if code := cli.run(nil); code != exitOK {
+			t.Fatalf("code=%d stderr=%s", code, cli.errOut.String())
+		}
+		cleans, scans := cli.hist.Load()
+		if len(cleans) != 0 || len(scans) != want {
+			t.Errorf("open for %v: want %d snapshots and no clean, got %+v and %+v", open, want, scans, cleans)
+		}
 	}
 }
 
@@ -1040,6 +1107,7 @@ func TestModesThatDoNotUseHistoryLeaveItAlone(t *testing.T) {
 		{"--version", false},
 		{"--help", false},
 		{"foo", false},
+		{"--yes --settings gone.json", false},
 		{"history --cleer", false},
 		{"notify --bogus", false},
 		{"history", true}, // proves the check can fail
