@@ -54,7 +54,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   reports what was cleaned and what was skipped and why. `dscan history --json`
   does the same for the history.
 - **`--exclude` on the command line** (repeatable), on top of the folders
-  excluded in the desktop app. Both apply to every scan command.
+  excluded in the desktop app. Both apply to every scan command. Under `sudo`,
+  the folders saved by the user who ran it are honoured too.
 
 ### Changed
 

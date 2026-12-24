@@ -46,9 +46,10 @@ func newTestCLIAt(t *testing.T, home string) *testCLI {
 	c.cliEnv = &cliEnv{
 		goos: "linux", home: home, cwd: home, // linux: no simctl provider
 		stdout: c.out, stderr: c.errOut,
-		now:   time.Now,
-		risks: func(context.Context, []serve.PlanArtifact) serve.Risks { return serve.Risks{} },
-		homes: func() []string { return nil }, // never the real accounts
+		now:      time.Now,
+		risks:    func(context.Context, []serve.PlanArtifact) serve.Risks { return serve.Risks{} },
+		homes:    func() []string { return nil }, // never the real accounts
+		sudoHome: func() (string, error) { return "", nil },
 		openHist: func() *history.Store {
 			c.opened++
 			return c.hist

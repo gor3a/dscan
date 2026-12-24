@@ -240,7 +240,12 @@ func cliExcludes(home, path string, given, ignore bool) ([]string, error) {
 		}
 		return loadExcludes(path)
 	}
-	for _, p := range desktopSettingsPaths(runtime.GOOS, home, os.Getenv("XDG_CONFIG_HOME")) {
+	return savedExcludes(desktopSettingsPaths(runtime.GOOS, home, os.Getenv("XDG_CONFIG_HOME")))
+}
+
+// savedExcludes reads the first settings file of paths that is there.
+func savedExcludes(paths []string) ([]string, error) {
+	for _, p := range paths {
 		if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
 			continue
 		}

@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -625,5 +626,69 @@ func TestProjectsYesLeavesPathsWithControlCharacters(t *testing.T) {
 	want := "its path contains a control character, which --yes leaves alone; clean it from the checklist (dscan projects <folder>)"
 	if strings.Count(got, want) != len(odd) || strings.ContainsAny(got, "\t\x1b\x7f") || strings.Count(got, "\n") != len(odd) {
 		t.Errorf("stderr = %q", got)
+	}
+}
+
+// Under sudo $HOME may be root's, but the folders to protect are saved in the
+// home of the user who ran it.
+func TestSudoHonoursTheInvokingUsersExcludes(t *testing.T) {
+	setup := func(t *testing.T, settings string) (*testCLI, string, string) {
+		c := newTestCLI(t)
+		user := resolved(t.TempDir())
+		c.sudoHome = func() (string, error) { return user, nil }
+		w := filepath.Join(user, "work")
+		nm := project(t, filepath.Join(w, "shop"))
+		if settings != "" {
+			writeDesktopSettings(t, user, settings)
+		} else {
+			writeDesktopSettings(t, user, `{"excludes":["`+filepath.Join(w, "shop")+`"]}`)
+		}
+		return c, w, nm
+	}
+
+	c, w, nm := setup(t, "")
+	mine := project(t, filepath.Join(w, "root"))
+	free := project(t, filepath.Join(w, "free"))
+	writeDesktopSettings(t, c.home, `{"excludes":["`+filepath.Join(w, "root")+`"]}`)
+	if cr := yesJSON(t, c, w); !exists(nm) || !exists(mine) || exists(free) {
+		t.Errorf("want both users' excludes kept and the rest cleaned: %+v", cr)
+	}
+
+	c, w, nm = setup(t, "") // the flags still decide
+	f := filepath.Join(t.TempDir(), "s.json")
+	if err := os.WriteFile(f, []byte(`{}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for _, flag := range []string{"--no-settings", "--settings=" + f} {
+		if cr := yesJSON(t, c, w, flag, "--dry-run"); len(cr.Cleaned) != 1 || cr.Cleaned[0] != nm {
+			t.Errorf("%s: %+v", flag, cr)
+		}
+	}
+
+	unknown := func(name string, c *testCLI, w, nm string) {
+		t.Helper()
+		if code := c.run([]string{"projects", w, "--yes"}); code != exitError || !exists(nm) || !strings.Contains(c.errOut.String(), "excluded folders unknown, refusing to clean") {
+			t.Errorf("%s --yes: code=%d stderr=%q", name, code, c.errOut.String())
+		}
+		c.errOut.Reset()
+		if code := c.run([]string{"projects", w}); code != exitOK || !strings.Contains(c.errOut.String(), "WARNING: excluded folders unknown") {
+			t.Errorf("%s: code=%d stderr=%q", name, code, c.errOut.String())
+		}
+	}
+	c, w, nm = setup(t, `{"excludes":`)
+	unknown("malformed", c, w, nm)
+	c, w, nm = setup(t, "")
+	c.sudoHome = func() (string, error) { return "", errors.New("unknown user") }
+	unknown("no such user", c, w, nm)
+}
+
+func TestSudoHome(t *testing.T) {
+	t.Setenv("SUDO_USER", "")
+	if h, err := sudoHome(); h != "" || err != nil {
+		t.Errorf("without sudo: %q, %v", h, err)
+	}
+	t.Setenv("SUDO_USER", "no-such-user-dscan")
+	if h, err := sudoHome(); err == nil {
+		t.Errorf("an unknown user must be an error, got %q", h)
 	}
 }

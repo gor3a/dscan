@@ -68,16 +68,28 @@ func isThere(p string) bool {
 }
 
 func accountHomes() []string {
-	var current, sudo string
+	var current string
 	if u, err := user.Current(); err == nil {
 		current = u.HomeDir
 	}
-	if name := os.Getenv("SUDO_USER"); name != "" {
-		if u, err := user.Lookup(name); err == nil {
-			sudo = u.HomeDir
-		}
-	}
+	sudo, _ := sudoHome()
 	return guardedHomes(runtime.GOOS, string(filepath.Separator), current, sudo)
+}
+
+// sudoHome is the home folder of the user who ran sudo, "" when nobody did.
+func sudoHome() (string, error) {
+	name := os.Getenv("SUDO_USER")
+	if name == "" {
+		return "", nil
+	}
+	u, err := user.Lookup(name)
+	if err != nil {
+		return "", fmt.Errorf("home folder of the sudo user: %w", err)
+	}
+	if !filepath.IsAbs(u.HomeDir) {
+		return "", fmt.Errorf("home folder of the sudo user %q is unknown", name)
+	}
+	return u.HomeDir, nil
 }
 
 // allHomes is $HOME and every other home, each also with symlinks resolved.

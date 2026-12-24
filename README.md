@@ -109,7 +109,8 @@ A flag that takes a value does not accept a following argument that starts with
 Folders you excluded in the desktop app are honoured here too: dscan reads the
 app's `settings.json` when it exists. Use `--settings <path>` to point at a
 specific file (do this in cron jobs, which may not see the same environment),
-or `--no-settings` to ignore it.
+or `--no-settings` to ignore it. Under `sudo`, the folders saved by the user who
+ran it are honoured too, unless you pass either flag.
 
 `--yes` refuses to clean if that file or its list of excluded folders cannot be
 read. An `--exclude` path that does not exist is an error with `--yes` and a

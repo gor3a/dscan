@@ -40,6 +40,9 @@ type cliEnv struct {
 	risks func(ctx context.Context, arts []serve.PlanArtifact) serve.Risks
 	// homes are the account home folders projects --yes keeps out of, besides home.
 	homes func() []string
+	// sudoHome is the home of the user who ran sudo, whose excluded folders count
+	// as well; "" when not under sudo.
+	sudoHome func() (string, error)
 	// pick runs the interactive checklist and returns the confirmed selection.
 	pick func(c checklist) ([]rules.Item, bool, error)
 }
@@ -57,8 +60,9 @@ func newCLIEnv() *cliEnv {
 			addSystemDirs()
 			return serve.CheckRisks(ctx, runtime.GOOS, arts)
 		},
-		homes: accountHomes,
-		pick:  pickInteractive,
+		homes:    accountHomes,
+		sudoHome: sudoHome,
+		pick:     pickInteractive,
 	}
 }
 
@@ -150,7 +154,8 @@ func (s *scopeFlags) conflict() string {
 }
 
 // excludes resolves the folders to leave alone in a scan of dir: the desktop
-// app's saved list plus --exclude. When the saved list cannot be read it is
+// app's saved list, under sudo also that of the user who ran it, plus --exclude.
+// When the saved list cannot be read it is
 // unknown what the user protected, so with --yes that is an error; otherwise a
 // person decides, and warning says so.
 func (e *cliEnv) excludes(fs *flag.FlagSet, s scopeFlags, dir string, yes bool) (ex []string, warning string, err error) {
@@ -163,6 +168,13 @@ func (e *cliEnv) excludes(fs *flag.FlagSet, s scopeFlags, dir string, yes bool) 
 		path = e.absPath(path)
 	}
 	saved, err := cliExcludes(e.home, path, given, s.noSettings)
+	if !given && !s.noSettings {
+		invoker, sudoErr := e.sudoExcludes()
+		saved = append(saved, invoker...)
+		if err == nil {
+			err = sudoErr
+		}
+	}
 	if err != nil {
 		if yes && errors.Is(err, errNoHome) {
 			return nil, "", fmt.Errorf("refusing to clean: %w", err)
@@ -190,6 +202,16 @@ func (e *cliEnv) excludes(fs *flag.FlagSet, s scopeFlags, dir string, yes bool) 
 		}
 	}
 	return excludesUnder(dir, append(saved, extra...)), warning, nil
+}
+
+// sudoExcludes are the folders saved by the user who ran sudo, when that home is
+// not the one in use. $XDG_CONFIG_HOME is not theirs, so it is left out.
+func (e *cliEnv) sudoExcludes() ([]string, error) {
+	home, err := e.sudoHome()
+	if err != nil || home == "" || home == e.home {
+		return nil, err
+	}
+	return savedExcludes(desktopSettingsPaths(runtime.GOOS, home, ""))
 }
 
 // excludesUnder returns excludes plus their spelling as seen from dir. The scan
