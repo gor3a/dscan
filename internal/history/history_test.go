@@ -1,6 +1,7 @@
 package history
 
 import (
+	"bytes"
 	"os"
 	"path/filepath"
 	"sync"
@@ -188,5 +189,76 @@ func TestConcurrentWritersLoseNothing(t *testing.T) {
 	cleans, _ := Open(dir).Load()
 	if len(cleans) != 200 {
 		t.Fatalf("want 200 records, got %d", len(cleans))
+	}
+}
+
+func TestUnreadableFileIsNotRewritten(t *testing.T) {
+	dir := t.TempDir()
+	s := Open(dir)
+	if err := s.RecordClean(Clean{At: 1, Freed: 1, Count: 1}); err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, cleansFile)
+	before, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(path, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(path, 0o600) })
+	if f, err := os.Open(path); err == nil {
+		_ = f.Close()
+		t.Skip("file stays readable (running as root?)")
+	}
+	if err := s.RecordClean(Clean{At: 2, Freed: 2, Count: 1}); err == nil {
+		t.Error("RecordClean on an unreadable file must return an error")
+	}
+	if err := os.Chmod(path, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	after, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Fatalf("file changed: before %q after %q", before, after)
+	}
+}
+
+func TestClearRemovesLeftoverTempFiles(t *testing.T) {
+	dir := t.TempDir()
+	s := Open(dir)
+	leftovers := []string{cleansFile + ".123.tmp", scansFile + ".456.tmp"}
+	for _, name := range append(leftovers, "other.tmp") {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte("x"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.Clear(); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range leftovers {
+		if _, err := os.Stat(filepath.Join(dir, name)); !os.IsNotExist(err) {
+			t.Errorf("%s should be gone, stat err %v", name, err)
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "other.tmp")); err != nil {
+		t.Errorf("unrelated files are left alone: %v", err)
+	}
+}
+
+func TestRecordDoesNotReorderCallersItems(t *testing.T) {
+	s := Open(t.TempDir())
+	c := Clean{At: 1, Count: 2, Items: []CleanItem{{Label: "small", Bytes: 1}, {Label: "big", Bytes: 2}}}
+	sc := Scan{At: 1, Kind: "cleanup", Count: 2, Items: []ScanItem{{Label: "small", Bytes: 1}, {Label: "big", Bytes: 2}}}
+	if err := s.RecordClean(c); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RecordScan(sc); err != nil {
+		t.Fatal(err)
+	}
+	if c.Items[0].Label != "small" || sc.Items[0].Label != "small" {
+		t.Fatalf("caller's slices were reordered: %+v %+v", c.Items, sc.Items)
 	}
 }

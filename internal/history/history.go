@@ -9,8 +9,11 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
+	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"syscall"
 )
@@ -98,6 +101,7 @@ func (s *Store) RecordClean(c Clean) error {
 	if s == nil {
 		return nil
 	}
+	c.Items = slices.Clone(c.Items) // the caller keeps its own order
 	sort.SliceStable(c.Items, func(i, j int) bool { return c.Items[i].Bytes > c.Items[j].Bytes })
 	if len(c.Items) > maxItems {
 		c.Items = c.Items[:maxItems]
@@ -117,6 +121,7 @@ func (s *Store) RecordScan(sc Scan) error {
 	if s == nil {
 		return nil
 	}
+	sc.Items = slices.Clone(sc.Items)
 	sort.SliceStable(sc.Items, func(i, j int) bool { return sc.Items[i].Bytes > sc.Items[j].Bytes })
 	if len(sc.Items) > maxItems {
 		sc.Items = sc.Items[:maxItems]
@@ -159,10 +164,14 @@ func (s *Store) Load() ([]Clean, []Scan) {
 	if s == nil {
 		return nil, nil
 	}
-	return readLines[Clean](filepath.Join(s.dir, cleansFile)), readLines[Scan](filepath.Join(s.dir, scansFile))
+	// Best-effort: a file that cannot be read shows as what was read of it.
+	cleans, _ := readLines[Clean](filepath.Join(s.dir, cleansFile))
+	scans, _ := readLines[Scan](filepath.Join(s.dir, scansFile))
+	return cleans, scans
 }
 
-// Clear forgets everything. It removes only the two history files.
+// Clear forgets everything. It removes only the two history files and any
+// temp files an interrupted write left behind.
 func (s *Store) Clear() error {
 	if s == nil {
 		return nil
@@ -174,11 +183,29 @@ func (s *Store) Clear() error {
 			return err
 		}
 	}
+	entries, err := os.ReadDir(s.dir)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil
+		}
+		return err
+	}
+	for _, e := range entries {
+		for _, name := range []string{cleansFile, scansFile} {
+			if ok, _ := filepath.Match(name+".*.tmp", e.Name()); !ok {
+				continue
+			}
+			if err := os.Remove(filepath.Join(s.dir, e.Name())); err != nil && !os.IsNotExist(err) {
+				return err
+			}
+		}
+	}
 	return nil
 }
 
 // update rewrites one file under the lock: read every record, let fn change
-// the list, write a temp file and rename it over the original.
+// the list, write a temp file and rename it over the original. A file that
+// cannot be read is left alone.
 func update[T any](s *Store, name string, fn func([]T) []T) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
@@ -186,7 +213,11 @@ func update[T any](s *Store, name string, fn func([]T) []T) error {
 	unlock := s.lock()
 	defer unlock()
 	path := filepath.Join(s.dir, name)
-	return writeLines(path, fn(readLines[T](path)))
+	recs, err := readLines[T](path)
+	if err != nil {
+		return err
+	}
+	return writeLines(path, fn(recs))
 }
 
 // lock takes an exclusive advisory lock shared by every dscan process. If the
@@ -207,11 +238,15 @@ func (s *Store) lock() (unlock func()) {
 	}
 }
 
-// readLines decodes one record per line, skipping blank and damaged lines.
-func readLines[T any](path string) []T {
+// readLines decodes one record per line, skipping blank and damaged lines. A
+// missing file is empty; any other failure to open or read is returned.
+func readLines[T any](path string) ([]T, error) {
 	f, err := os.Open(path)
 	if err != nil {
-		return nil
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
 	}
 	defer f.Close()
 	var out []T
@@ -224,32 +259,42 @@ func readLines[T any](path string) []T {
 				out = append(out, v)
 			}
 		}
+		if errors.Is(err, io.EOF) {
+			return out, nil
+		}
 		if err != nil {
-			return out
+			return out, err
 		}
 	}
 }
 
-func writeLines[T any](path string, recs []T) error {
-	tmp := path + ".tmp"
-	f, err := os.OpenFile(tmp, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o600)
+// writeLines replaces path atomically through a uniquely named temp file.
+func writeLines[T any](path string, recs []T) (err error) {
+	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".*.tmp")
 	if err != nil {
 		return err
 	}
+	defer func() {
+		if err != nil {
+			_ = f.Close()
+			_ = os.Remove(f.Name())
+		}
+	}()
 	w := bufio.NewWriter(f)
 	enc := json.NewEncoder(w)
 	for _, r := range recs {
 		if err := enc.Encode(r); err != nil {
-			_ = f.Close()
 			return err
 		}
 	}
 	if err := w.Flush(); err != nil {
-		_ = f.Close()
+		return err
+	}
+	if err := f.Sync(); err != nil {
 		return err
 	}
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, path)
+	return os.Rename(f.Name(), path)
 }
