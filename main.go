@@ -412,6 +412,8 @@ func runNotifyArgs(args []string, open func() *history.Store) {
 		err = fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	case strings.HasPrefix(*settings, "-"): // `--settings --clean` eats the flag
 		err = errors.New("--settings needs a path")
+	case given && *noSettings:
+		err = errors.New("--settings and --no-settings cannot be used together")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "dscan notify: bad arguments, skipping auto-clean:", err)

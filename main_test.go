@@ -743,6 +743,7 @@ func TestRunNotifyArgs(t *testing.T) {
 		{"--settings without value", func(string) []string { return []string{"--clean", "--settings"} }, false},
 		{"--settings then flag", func(string) []string { return []string{"--settings", "--clean"} }, false},
 		{"empty value", func(string) []string { return []string{"--clean", "--settings="} }, false},
+		{"--settings with --no-settings", func(s string) []string { return []string{"--clean", "--settings", s, "--no-settings"} }, false},
 		{"plain clean", func(string) []string { return []string{"--clean"} }, true},
 		{"no --clean", func(string) []string { return nil }, false},
 	}

@@ -15,6 +15,7 @@ import (
 	"github.com/gor3a/disk-scan/internal/engine"
 	"github.com/gor3a/disk-scan/internal/history"
 	"github.com/gor3a/disk-scan/internal/rules"
+	"github.com/gor3a/disk-scan/internal/scan"
 	"github.com/gor3a/disk-scan/internal/serve"
 )
 
@@ -259,8 +260,8 @@ func (e *cliEnv) autoClean(s scanResult, m modeFlags) (cleanRun, int) {
 		items = append(items, r.item)
 	}
 	res := clean.Run(items, clean.Options{DryRun: m.dryRun})
-	failRefused(&res, m.dryRun)
 	ran := cleanRun{res: res, dry: m.dryRun, at: e.now()}
+	res = flagSurvivors(res, m.dryRun)
 	// Every selected item is selectable, so Actions lines up with sel.
 	for i, a := range res.Actions {
 		id := sel[i].dto.ID
@@ -270,14 +271,9 @@ func (e *cliEnv) autoClean(s scanResult, m modeFlags) (cleanRun, int) {
 		}
 		cr.Cleaned = append(cr.Cleaned, id)
 	}
-	if m.dryRun {
-		cr.Freed = res.FreedBytesOrPlanned(true)
-	} else {
-		// The figures the app and `dscan history` show: not counting what was
-		// already gone or what the OS refused to delete.
-		rec := history.NewClean(res, "cli", s.tab, ran.at)
-		cr.Freed, cr.Trashed = rec.Freed, rec.Trashed
-	}
+	// Only removes run here, so nothing is trashed. Not counted: what was
+	// already gone or what the OS refused to delete.
+	cr.Freed = res.FreedBytesOrPlanned(m.dryRun)
 
 	if m.json {
 		printSummary(io.Discard, e.stderr, res, m.dryRun) // the failures only
@@ -307,24 +303,43 @@ func (e *cliEnv) autoClean(s scanResult, m modeFlags) (cleanRun, int) {
 	return ran, exitOK
 }
 
-// failRefused turns a removal that left its path in place into an error:
-// clean.Run lets what the system forbids to delete stay without reporting it.
-func failRefused(res *clean.Result, dry bool) {
+// flagSurvivors returns res as the user should see it: clean.Run lets what the
+// system forbids to delete stay without reporting it, so a removal that left
+// something behind gets an error and only counts what really went. A folder
+// that was emptied but may not be removed itself (~/Library/Logs) is a success.
+// res stays as it was: history measures what is left on its own.
+func flagSurvivors(res clean.Result, dry bool) clean.Result {
 	if dry {
-		return
+		return res
 	}
+	res.Actions = slices.Clone(res.Actions)
 	for i, a := range res.Actions {
 		if a.Err != nil || a.Method != rules.Remove || a.Item.Path == "" {
 			continue
 		}
-		if _, err := os.Lstat(a.Item.Path); errors.Is(err, os.ErrNotExist) {
+		info, err := os.Lstat(a.Item.Path)
+		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
-		res.Actions[i].Err = fmt.Errorf("%s: could not be removed (permission denied or in use)", a.Item.Path)
-		if !a.Gone {
-			res.FreedBytes -= a.Item.Bytes
+		if err == nil && info.IsDir() {
+			if entries, err := os.ReadDir(a.Item.Path); err == nil && len(entries) == 0 {
+				continue
+			}
+		}
+		left := a.Item.Bytes
+		if n, err := scan.DirSize(a.Item.Path); err == nil {
+			left = min(n, left)
+		}
+		why := "still there after the delete (permission denied, in use or recreated)"
+		if left < a.Item.Bytes && !a.Gone {
+			why = fmt.Sprintf("partly removed, %s left", humized(left))
+		}
+		res.Actions[i].Err = fmt.Errorf("%s: %s", a.Item.Path, why)
+		if !a.Gone { // what was already gone was never counted
+			res.FreedBytes -= left
 		}
 	}
+	return res
 }
 
 // interactive opens the checklist over the scan with nothing pre-selected and
@@ -361,8 +376,8 @@ func (e *cliEnv) interactive(s scanResult, m modeFlags) (cleanRun, int) {
 		return cleanRun{}, exitOK
 	}
 	res := clean.Run(sel, clean.Options{DryRun: m.dryRun})
-	failRefused(&res, m.dryRun)
 	ran := cleanRun{res: res, dry: m.dryRun, at: e.now()}
+	res = flagSurvivors(res, m.dryRun)
 	printSummary(e.stdout, e.stderr, res, m.dryRun)
 	for _, a := range res.Actions {
 		if a.Err != nil {

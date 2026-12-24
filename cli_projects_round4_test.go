@@ -74,7 +74,7 @@ func readOnly(t *testing.T, dir string) {
 }
 
 func TestProjectsARefusedDeleteIsAnError(t *testing.T) {
-	const why = "could not be removed (permission denied or in use)"
+	const why = "still there after the delete (permission denied, in use or recreated)"
 	for name, extra := range map[string][]string{"json": {"--yes", "--json"}, "text": {"--yes"}, "checklist": nil} {
 		t.Run(name, func(t *testing.T) {
 			c := newTestCLI(t)
