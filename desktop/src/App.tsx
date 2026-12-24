@@ -85,6 +85,10 @@ export default function App() {
   const lastResult = useRef<CleanResult | undefined>(undefined)
   // Auto-selection follows incoming items until the user manually toggles.
   const touched = useRef<Record<Tab, boolean>>({ cleanup: false, projects: false, toolchains: false, map: false, apps: false, schedule: false })
+  // Clean up rows the user had unticked, kept across a rescan they did not ask
+  // for, so the default selection cannot tick them again.
+  const unticked = useRef(new Set<string>())
+  const [settingsError, setSettingsError] = useState(false)
   const [trashTarget, setTrashTarget] = useState<TreeNode | null>(null)
 
   const [menuOpen, setMenuOpen] = useState(false)
@@ -103,11 +107,16 @@ export default function App() {
       setVersion(i.version)
       setPlatform(i.platform)
     })
-    window.dscan.getSettings().then((set) => {
-      if (set.lastProjectRoot) projectsRoot.current = set.lastProjectRoot
-      dispatch({ type: 'setSettings', settings: set })
-      setSettingsLoaded(true)
-    })
+    window.dscan.getSettings().then(
+      (set) => {
+        if (set.lastProjectRoot) projectsRoot.current = set.lastProjectRoot
+        dispatch({ type: 'setSettings', settings: set })
+        setSettingsLoaded(true)
+      },
+      // settingsLoaded stays false: scanning would ignore the excludes and the
+      // schedule effect would remove the saved job.
+      () => setSettingsError(true),
+    )
     window.dscan
       .getHistory()
       .then((h) => setStats({ total: h.reduce((n, e) => n + e.freed + e.trashed, 0), cleans: h.length }))
@@ -189,8 +198,10 @@ export default function App() {
           : activeTab(s).scanning
   const reloadCurrent = () => {
     if (!settingsLoaded) return // the excludes are not known yet
-    if (s.tab === 'cleanup') scanCleanup()
-    else if (s.tab === 'projects') scanProjects(projectsRoot.current)
+    if (s.tab === 'cleanup') {
+      unticked.current.clear()
+      scanCleanup()
+    } else if (s.tab === 'projects') scanProjects(projectsRoot.current)
     else if (s.tab === 'toolchains') scanToolchains()
     else if (s.tab === 'map') scanMap(mapRoot.current)
     else if (s.tab === 'apps') scanApps()
@@ -278,7 +289,13 @@ export default function App() {
     if (s.cleanPlan) dispatch({ type: 'closePlan' })
     // Cached rows were scanned around the old excludes: without a rescan an
     // unprotected folder stays locked and hidden ones stay missing.
-    if (removed) scanCleanup()
+    if (removed) {
+      for (const id of defaultSelection(s.cleanup.items)) {
+        if (s.cleanup.selection.has(id)) unticked.current.delete(id)
+        else if (touched.current.cleanup) unticked.current.add(id)
+      }
+      scanCleanup()
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [excludes])
   const setSelection = (sel: Set<string>) => dispatch({ type: 'setSelection', selection: sel })
@@ -326,11 +343,13 @@ export default function App() {
   useEffect(() => {
     if (s.tab === 'map' || s.tab === 'apps' || s.tab === 'schedule' || touched.current[s.tab] || items.length === 0)
       return
-    setSelection(
-      s.tab === 'projects'
-        ? staleSelection(items, nowSecs(), s.settings.staleDays)
-        : defaultSelection(items),
-    )
+    if (s.tab === 'projects') {
+      setSelection(staleSelection(items, nowSecs(), s.settings.staleDays))
+      return
+    }
+    const next = defaultSelection(items)
+    if (s.tab === 'cleanup') for (const id of unticked.current) next.delete(id)
+    setSelection(next)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.tab, items.length, s.settings.staleDays])
 
@@ -538,6 +557,12 @@ export default function App() {
         <ToolchainsView items={items} selection={t.selection} onToggle={onToggle} />
       ) : (
         <ScheduleView />
+      )}
+
+      {settingsError && (
+        <div role="alert" className="border-t border-line bg-surface px-5 py-2 text-[12.5px] text-review">
+          Could not load your settings, so nothing was scanned. Restart dscan.
+        </div>
       )}
 
       {s.result && (

@@ -413,4 +413,87 @@ describe('App scans and excludes', () => {
     fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0])
     expect(scans()).toEqual([{ cmd: 'scan', kind: 'caches', excludes: ['/h/other'] }])
   })
+
+  const safe = (path: string): ItemDTO => ({
+    id: path,
+    path,
+    label: path,
+    bytes: 1000,
+    category: 'Caches',
+    tier: 'SAFE',
+    method: 'remove',
+    source: 'catalog',
+    selectable: true,
+  })
+  const stream = (...paths: string[]) =>
+    act(() => {
+      for (const p of paths) emit({ event: 'item', tab: 'cleanup', item: safe(p) })
+      emit({ event: 'scanDone', tab: 'cleanup' })
+    })
+  const cleanIds = () => {
+    send.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: /Free up/ }))
+    return send.mock.calls.find((c) => c[0].cmd === 'clean')![0].ids
+  }
+  const withExcludes = (excludes: string[]) =>
+    Object.assign(window.dscan, { getSettings: () => Promise.resolve({ staleDays: 30, excludes }) })
+
+  it('keeps an unticked row unticked across the rescans caused by removing excludes', async () => {
+    withExcludes(['/h/keep', '/h/other'])
+    render(<App />)
+    await act(async () => {})
+    stream('/h/.npm', '/h/.pip')
+    fireEvent.click(screen.getByText('/h/.npm'))
+
+    fireEvent.keyDown(window, { key: ',', metaKey: true })
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0])
+    // A second removal lands while the first rescan has streamed nothing yet.
+    fireEvent.click(screen.getAllByRole('button', { name: 'Remove' })[0])
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    stream('/h/.npm', '/h/.pip', '/h/new')
+
+    expect(cleanIds()).toEqual(['/h/.pip', '/h/new'])
+  })
+
+  it('applies the normal default again on an explicit reload', async () => {
+    withExcludes(['/h/keep'])
+    render(<App />)
+    await act(async () => {})
+    stream('/h/.npm', '/h/.pip')
+    fireEvent.click(screen.getByText('/h/.npm'))
+    fireEvent.keyDown(window, { key: ',', metaKey: true })
+    fireEvent.click(screen.getByRole('button', { name: 'Remove' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Done' }))
+    stream('/h/.npm', '/h/.pip')
+
+    fireEvent.keyDown(window, { key: 'r', metaKey: true })
+    stream('/h/.npm', '/h/.pip')
+    expect(cleanIds()).toEqual(['/h/.npm', '/h/.pip'])
+  })
+
+  it('sends no scan when an exclude is added, and Cmd+R then sends the current excludes', async () => {
+    withExcludes(['/h/keep'])
+    render(<App />)
+    await act(async () => {})
+    stream('/h/.npm')
+    send.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Exclude from scans' }))
+    expect(scans()).toEqual([])
+
+    fireEvent.keyDown(window, { key: 'r', metaKey: true })
+    expect(scans()).toEqual([{ cmd: 'scan', kind: 'caches', excludes: ['/h/keep', '/h/.npm'] }])
+  })
+
+  it('shows a settings load failure and neither scans nor touches the schedule', async () => {
+    const setSchedule = vi.fn(() => Promise.resolve({ ok: true }))
+    Object.assign(window.dscan, { setSchedule, getSettings: () => Promise.reject(new Error('ipc')) })
+    render(<App />)
+    await act(async () => {})
+    fireEvent.keyDown(window, { key: 'r', metaKey: true })
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not load your settings')
+    expect(scans()).toEqual([])
+    expect(setSchedule).not.toHaveBeenCalled()
+  })
 })

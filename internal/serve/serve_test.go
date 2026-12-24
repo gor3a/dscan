@@ -39,6 +39,8 @@ func TestUninstallTrashesPaths(t *testing.T) {
 	if err := os.WriteFile(f2, []byte("there"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	trash := t.TempDir()
+	t.Setenv("DSCAN_TRASH_DIR", trash) // never the real Trash
 	evs := runOne(t, home, Request{Cmd: "uninstall", Paths: []string{f1, f2}})
 	var done *Event
 	for i := range evs {
@@ -54,6 +56,9 @@ func TestUninstallTrashesPaths(t *testing.T) {
 	}
 	if _, err := os.Stat(f1); !os.IsNotExist(err) {
 		t.Error("f1 not trashed")
+	}
+	if _, err := os.Stat(filepath.Join(trash, "a.txt")); err != nil {
+		t.Errorf("f1 should be in the redirected trash: %v", err)
 	}
 }
 
