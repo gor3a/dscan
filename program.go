@@ -17,25 +17,44 @@ const (
 	stageConfirm              // confirm before cleaning
 )
 
+// listChrome is the number of terminal rows the list view needs besides the
+// item rows: two header lines, a blank line, the position line and the cursor
+// line the terminal keeps below the view.
+const listChrome = 5
+
 type programModel struct {
-	model     *tui.Model
-	cursor    int
-	stage     stage
-	confirmed bool
-	warning   string // shown on every screen, e.g. unreadable settings
+	model      *tui.Model
+	cursor     int
+	offset     int // index of the first visible row
+	height     int // terminal rows; 0 until the first WindowSizeMsg (show all)
+	labelWidth int
+	stage      stage
+	confirmed  bool
+	warning    string // shown on every screen, e.g. unreadable settings
 }
 
 func newProgram(items []rules.Item) *programModel {
-	return &programModel{model: tui.New(items)}
+	width := 32
+	for _, it := range items {
+		width = max(width, len([]rune(it.Label)))
+	}
+	return &programModel{model: tui.New(items), labelWidth: min(width, 64)}
 }
 
 func (m *programModel) Init() tea.Cmd { return nil }
 
 func (m *programModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
-	key, ok := msg.(tea.KeyMsg)
-	if !ok {
-		return m, nil
+	switch msg := msg.(type) {
+	case tea.WindowSizeMsg:
+		m.height = msg.Height
+		m.scroll()
+	case tea.KeyMsg:
+		return m.key(msg)
 	}
+	return m, nil
+}
+
+func (m *programModel) key(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key.String() == "ctrl+c" {
 		return m, tea.Quit // always cancel, never confirm
 	}
@@ -66,7 +85,38 @@ func (m *programModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case "enter":
 		m.stage = stageConfirm // gate: confirm before cleaning
 	}
+	m.scroll()
 	return m, nil
+}
+
+// visible is how many item rows fit on screen.
+func (m *programModel) visible() int {
+	n := len(m.model.Items())
+	if m.height <= 0 {
+		return n
+	}
+	rows := m.height - listChrome
+	if m.warning != "" {
+		rows -= 2 // the footer: a blank line and the warning
+	}
+	if rows < n {
+		n = max(rows, 1)
+	}
+	return n
+}
+
+// scroll moves the window so the cursor row is on screen.
+func (m *programModel) scroll() {
+	v := m.visible()
+	if m.cursor < m.offset {
+		m.offset = m.cursor
+	}
+	if m.cursor >= m.offset+v {
+		m.offset = m.cursor - v + 1
+	}
+	if last := len(m.model.Items()) - v; m.offset > last {
+		m.offset = max(last, 0)
+	}
 }
 
 func (m *programModel) View() string {
@@ -80,7 +130,10 @@ func (m *programModel) View() string {
 		return m.confirmView() + footer
 	}
 	out := fmt.Sprintf("dscan — space to toggle, enter to review, q to quit\nSELECTED: %s\n\n", humized(m.model.SelectedBytes()))
-	for i, it := range m.model.Items() {
+	items := m.model.Items()
+	end := min(m.offset+m.visible(), len(items))
+	for i := m.offset; i < end; i++ {
+		it := items[i]
 		cursor := "  "
 		if i == m.cursor {
 			cursor = "> "
@@ -92,11 +145,14 @@ func (m *programModel) View() string {
 		case m.model.IsSelected(i):
 			check = "[x]"
 		}
-		out += fmt.Sprintf("%s%s %-32s %10s  %s", cursor, check, it.Label, humized(it.Bytes), it.Tier)
+		out += fmt.Sprintf("%s%s %-*s %10s  %s", cursor, check, m.labelWidth, it.Label, humized(it.Bytes), it.Tier)
 		if r := it.Reason(); r != "" {
 			out += "  " + r
 		}
 		out += "\n"
+	}
+	if end-m.offset < len(items) {
+		out += fmt.Sprintf("%d-%d of %d\n", m.offset+1, end, len(items))
 	}
 	return out + footer
 }
