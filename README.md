@@ -84,6 +84,12 @@ Keys (interactive): `↑/↓` move · `space` toggle · `enter` review · `enter
 `--yes` is for scripts/CI: it cleans only regenerable `SAFE` items and never
 touches `REVIEW`/`KEEP` data or runs tool-commands.
 
+Folders you excluded in the desktop app are honoured here too: dscan reads the
+app's `settings.json` when it exists. Use `--settings <path>` to point at a
+specific file (do this in cron jobs, which may not see the same environment),
+or `--no-settings` to ignore it. `--yes` refuses to clean if that file cannot
+be read.
+
 ## Install the CLI
 
 With a Go toolchain installed:
