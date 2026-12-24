@@ -7,16 +7,20 @@ export const REGROWTH_BANNER_MIN = 100 * 1024 * 1024
 
 // visibleRegrowth is the regrowth the user should see: rows inside or around an
 // excluded folder are dropped (the snapshot may be older than the exclude),
-// optionally limited to one kind, and re-summed.
+// optionally limited to one kind. The engine lists only the largest rows, so the
+// unfiltered total is its own, less the excluded rows we can see. Unlisted rows
+// have no known kind: a kind total sums the listed rows only.
 export function visibleRegrowth(
   h: HistorySummary,
   excludes: string[],
   kind?: RegrownItem['kind'],
 ): { bytes: number; items: RegrownItem[] } {
-  const items = (h.regrowth.items ?? []).filter(
-    (i) => !isExcluded(i.path, excludes) && !coversExcluded(i.path, excludes) && (!kind || i.kind === kind),
-  )
-  return { bytes: items.reduce((n, i) => n + i.bytes, 0), items }
+  const excluded = (i: RegrownItem) => isExcluded(i.path, excludes) || coversExcluded(i.path, excludes)
+  const all = h.regrowth.items ?? []
+  const items = all.filter((i) => !excluded(i) && (!kind || i.kind === kind))
+  const sum = (rows: RegrownItem[]) => rows.reduce((n, i) => n + i.bytes, 0)
+  const bytes = kind ? sum(items) : Math.max(0, h.regrowth.bytes - sum(all.filter(excluded)))
+  return { bytes, items }
 }
 
 export function sourceLabel(source: string): string {
@@ -61,6 +65,6 @@ export function day(at: number, now: Date = new Date()): string {
   )
 }
 
-export function monthName(start: number): string {
-  return new Date(start * 1000).toLocaleDateString('en-US', { month: 'short' })
+export function monthName(start: number, month: 'short' | 'long' = 'short'): string {
+  return new Date(start * 1000).toLocaleDateString('en-US', { month })
 }

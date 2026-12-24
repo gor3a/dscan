@@ -405,7 +405,7 @@ export default function App() {
     }
   }
   const confirmTrash = () => {
-    if (trashTarget) window.dscan.send({ cmd: 'trash', path: trashTarget.path, tab: s.tab as EventTab })
+    if (trashTarget) window.dscan.send({ cmd: 'trash', path: trashTarget.path, tab: 'map' })
     setTrashTarget(null)
   }
 

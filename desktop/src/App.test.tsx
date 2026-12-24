@@ -653,3 +653,30 @@ describe('App history', () => {
     expect(screen.queryByRole('status')).not.toBeInTheDocument()
   })
 })
+
+describe('App map trash', () => {
+  it('trashes on the Map tab even if another view is showing when confirmed', async () => {
+    render(<App />)
+    await act(async () => {})
+    fireEvent.click(screen.getByRole('button', { name: 'Map' }))
+    act(() =>
+      emit({
+        event: 'tree',
+        tab: 'map',
+        node: {
+          name: 'home',
+          path: '/h',
+          bytes: 100,
+          dir: true,
+          children: [{ name: 'cache', path: '/h/cache', bytes: 100, dir: false }],
+        },
+      }),
+    )
+    fireEvent.click(screen.getByTitle(/^\/h\/cache/))
+    fireEvent.click(screen.getByRole('button', { name: /Move to Trash/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'History' })) // jsdom ignores the overlay
+    send.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Move to Trash' }))
+    expect(send.mock.calls.map((c) => c[0])).toEqual([{ cmd: 'trash', path: '/h/cache', tab: 'map' }])
+  })
+})

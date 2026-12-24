@@ -34,6 +34,20 @@ describe('visibleRegrowth', () => {
     expect(r.items.map((i) => i.label)).toEqual(['app', 'x'])
     expect(r.bytes).toBe(3 * GB)
   })
+  it('keeps rows the engine did not list in the total, less the excluded listed ones', () => {
+    const cut = { ...h, regrowth: { ...h.regrowth, bytes: 10 * GB } }
+    expect(visibleRegrowth(cut, []).bytes).toBe(10 * GB)
+    expect(visibleRegrowth(cut, ['/skip']).bytes).toBe(9 * GB)
+  })
+  it('never goes below zero', () => {
+    const short = { ...h, regrowth: { ...h.regrowth, bytes: GB } }
+    expect(visibleRegrowth(short, ['/h', '/w']).bytes).toBe(0)
+  })
+  it('sums only the listed rows of a kind, since unlisted rows have no known kind', () => {
+    const cut = { ...h, regrowth: { ...h.regrowth, bytes: 10 * GB } }
+    expect(visibleRegrowth(cut, [], 'projects').bytes).toBe(3 * GB)
+    expect(visibleRegrowth(cut, ['/skip'], 'cleanup').bytes).toBe(3 * GB)
+  })
   it('can be limited to one kind', () => {
     const r = visibleRegrowth(h, [], 'cleanup')
     expect(r.items.map((i) => i.label)).toEqual(['npm cache'])

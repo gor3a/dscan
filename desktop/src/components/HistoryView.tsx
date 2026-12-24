@@ -48,6 +48,11 @@ function CleanDetail({ clean }: { clean: HistoryClean }) {
             {i.path && <span className="ml-2 font-mono text-[11.5px] text-ink-soft">{i.path}</span>}
           </span>
           <span className="shrink-0 font-mono text-ink tnum">{humanBytes(i.bytes)}</span>
+          {i.err && (
+            <span className="max-w-[40%] truncate text-review" title={i.err}>
+              {i.err}
+            </span>
+          )}
           <span className={`w-14 shrink-0 text-right ${i.err ? 'text-review' : 'text-ink-soft'}`} title={i.err}>
             {outcome(i)}
           </span>
@@ -69,7 +74,7 @@ export function HistoryView({
   onReveal: (path: string) => void
   onClear: () => void
 }) {
-  const [open, setOpen] = useState<number | null>(null)
+  const [open, setOpen] = useState<string | null>(null)
   const [confirming, setConfirming] = useState(false)
   const months = history.months ?? []
   const disk = history.disk ?? []
@@ -100,20 +105,23 @@ export function HistoryView({
       </header>
 
       {months.length > 0 && (
-        <div aria-label="Freed per month" className="mt-4 flex h-20 items-end gap-1.5">
+        <div role="list" aria-label="Freed per month" className="mt-4 flex h-20 items-end gap-1.5">
           {months.map((m) => {
             const v = m.freed + m.trashed
             return (
               <div
                 key={m.start}
+                role="listitem"
+                aria-label={`${monthName(m.start, 'long')}: ${humanBytes(v)}`}
                 className="flex flex-1 flex-col items-center gap-1"
                 title={`${monthName(m.start)}: ${humanBytes(v)}`}
               >
                 <div
+                  aria-hidden="true"
                   className="w-full rounded-t bg-accent"
                   style={{ height: Math.max(2, Math.round((v / peak) * BAR_MAX_PX)), opacity: v > 0 ? 1 : 0.15 }}
                 />
-                <span className="text-[10px] leading-none text-ink-soft">{monthName(m.start)[0]}</span>
+                <span aria-hidden="true" className="text-[10px] leading-none text-ink-soft">{monthName(m.start)[0]}</span>
               </div>
             )
           })}
@@ -133,7 +141,10 @@ export function HistoryView({
               <div key={i.path} className="flex items-center gap-3 py-1 text-[12.5px]">
                 <span className="min-w-0 flex-1">
                   <span className="block truncate font-semibold text-ink">{i.label}</span>
-                  <span className="block truncate text-[11.5px] text-ink-soft" title={i.path}>
+                  <span className="block truncate font-mono text-[11px] text-ink-soft" title={i.path}>
+                    {i.path}
+                  </span>
+                  <span className="block truncate text-[11.5px] text-ink-soft">
                     cleaned {day(i.cleanedAt)} · was {humanBytes(i.cleanedBytes)}
                   </span>
                 </span>
@@ -160,29 +171,33 @@ export function HistoryView({
       {recent.length > 0 && (
         <>
           <div className={HEAD}>CLEANS</div>
-          {recent.map((c, i) => (
-            <div key={`${c.at}-${i}`} className="mb-1.5 rounded-xl border border-line bg-surface">
-              <button
-                onClick={() => setOpen(open === i ? null : i)}
-                aria-expanded={open === i}
-                className="flex w-full items-center gap-3 px-3 py-2 text-left text-[12.5px]"
-              >
-                <ChevronRight
-                  size={14}
-                  strokeWidth={1.75}
-                  className={`shrink-0 text-ink-soft transition-transform ${open === i ? 'rotate-90' : ''}`}
-                />
-                <span className="w-24 shrink-0 text-ink-soft">{day(c.at)}</span>
-                <span className="w-20 shrink-0 text-ink-soft">{sourceLabel(c.source)}</span>
-                <span className="w-24 shrink-0 text-ink">{tabLabel(c.tab)}</span>
-                <span className="min-w-0 flex-1 truncate font-semibold text-ink">{cleanAmount(c)}</span>
-                <span className="shrink-0 text-ink-soft tnum">
-                  {c.count} item{c.count === 1 ? '' : 's'}
-                </span>
-              </button>
-              {open === i && <CleanDetail clean={c} />}
-            </div>
-          ))}
+          {recent.map((c) => {
+            // Not the index: a new clean is prepended while the view is open.
+            const key = `${c.at}-${c.source}-${c.tab}-${c.count}`
+            return (
+              <div key={key} className="mb-1.5 rounded-xl border border-line bg-surface">
+                <button
+                  onClick={() => setOpen(open === key ? null : key)}
+                  aria-expanded={open === key}
+                  className="flex w-full items-center gap-3 px-3 py-2 text-left text-[12.5px]"
+                >
+                  <ChevronRight
+                    size={14}
+                    strokeWidth={1.75}
+                    className={`shrink-0 text-ink-soft transition-transform ${open === key ? 'rotate-90' : ''}`}
+                  />
+                  <span className="w-24 shrink-0 text-ink-soft">{day(c.at)}</span>
+                  <span className="w-20 shrink-0 text-ink-soft">{sourceLabel(c.source)}</span>
+                  <span className="w-24 shrink-0 text-ink">{tabLabel(c.tab)}</span>
+                  <span className="min-w-0 flex-1 truncate font-semibold text-ink">{cleanAmount(c)}</span>
+                  <span className="shrink-0 text-ink-soft tnum">
+                    {c.count} item{c.count === 1 ? '' : 's'}
+                  </span>
+                </button>
+                {open === key && <CleanDetail clean={c} />}
+              </div>
+            )
+          })}
         </>
       )}
 
@@ -196,8 +211,8 @@ export function HistoryView({
       </div>
 
       {confirming && (
-        <Modal onClose={() => setConfirming(false)}>
-          <h2 className="font-display text-xl text-ink">Clear history?</h2>
+        <Modal onClose={() => setConfirming(false)} labelledBy="clear-history-title">
+          <h2 id="clear-history-title" className="font-display text-xl text-ink">Clear history?</h2>
           <p className="mt-2 text-[13px] text-ink-soft">
             This forgets the log of past cleans and scans. No files are touched.
           </p>

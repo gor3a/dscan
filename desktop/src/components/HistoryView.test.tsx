@@ -64,6 +64,34 @@ describe('HistoryView', () => {
     expect(screen.getByText(/120\.0 GB free of 500\.0 GB/)).toBeInTheDocument()
   })
 
+  it('gives every month a text alternative', () => {
+    const h = summary()
+    setup(h)
+    const chart = screen.getByRole('list', { name: 'Freed per month' })
+    const month = new Date(h.months[1].start * 1000).toLocaleDateString('en-US', { month: 'long' })
+    expect(within(chart).getByRole('listitem', { name: `${month}: 11.0 GB` })).toBeInTheDocument()
+    expect(within(chart).getAllByRole('listitem')).toHaveLength(2)
+  })
+
+  it('shows the path of a grown-back row without hovering', () => {
+    setup(summary())
+    expect(screen.getByText('/h/.npm')).toHaveAttribute('title', '/h/.npm')
+  })
+
+  it('keeps the same clean expanded when a newer one arrives', () => {
+    const h = summary()
+    const view = (history: HistorySummary) => (
+      <HistoryView history={history} excludes={[]} onReveal={() => {}} onClear={() => {}} />
+    )
+    const { rerender } = render(view(h))
+    fireEvent.click(screen.getByRole('button', { name: /Scheduled.*25 items/ }))
+    const newer = { at: NOW + 60, source: 'desktop' as const, tab: 'map', freed: GB, trashed: 0, count: 1 }
+    rerender(view({ ...h, recent: [newer, ...(h.recent ?? [])] }))
+    expect(screen.getByRole('button', { name: /Scheduled.*25 items/ })).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByRole('button', { name: /App.*Map.*1 item/ })).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.getByText('Gradle caches')).toBeInTheDocument()
+  })
+
   it('lists what grew back and reveals a row', () => {
     const { onReveal } = setup(summary())
     const section = screen.getByRole('group', { name: 'Grown back' })
@@ -96,6 +124,7 @@ describe('HistoryView', () => {
     expect(screen.getByText('deleted')).toBeInTheDocument()
     expect(screen.getByText('to Trash')).toBeInTheDocument()
     expect(screen.getByText('failed')).toHaveAttribute('title', 'busy')
+    expect(screen.getByText('busy')).toHaveAttribute('title', 'busy') // readable without hover
     expect(screen.getByText('and 22 more')).toBeInTheDocument()
     fireEvent.click(row)
     expect(screen.queryByText('Gradle caches')).not.toBeInTheDocument()
@@ -116,7 +145,7 @@ describe('HistoryView', () => {
   it('clears only after confirming', () => {
     const { onClear } = setup(summary())
     fireEvent.click(screen.getByRole('button', { name: 'Clear history…' }))
-    const dialog = screen.getByRole('dialog')
+    const dialog = screen.getByRole('dialog', { name: 'Clear history?' })
     expect(within(dialog).getByText(/No files are touched/)).toBeInTheDocument()
     expect(onClear).not.toHaveBeenCalled()
     fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
