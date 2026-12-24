@@ -2,6 +2,13 @@ import type { ItemDTO } from './protocol'
 
 export const COVERS_EXCLUDE_NOTE = 'Contains a folder you excluded'
 
+// canExclude: the disk root and relative paths protect nothing.
+export function canExclude(path: string): boolean {
+  return /^\/+[^/]/.test(path)
+}
+
+export const ROOT_EXCLUDE_REFUSED = 'The whole disk cannot be excluded.'
+
 export function isExcluded(path: string, excludes: string[]): boolean {
   return excludes.some((e) => e !== '' && (path === e || path.startsWith(e + '/')))
 }

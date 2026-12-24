@@ -6,7 +6,7 @@ import { cleanableIds, pruneSelection } from './lib/projectSelection'
 import type { ProjectsLayout } from './lib/projects'
 import type { SortBy } from './lib/sortItems'
 import { resolveTheme } from './lib/theme'
-import { applyExcludes, excludeTargetFor } from './lib/exclude'
+import { applyExcludes, excludeTargetFor, canExclude, ROOT_EXCLUDE_REFUSED } from './lib/exclude'
 import { humanBytes } from './lib/format'
 import { HeroBar } from './components/HeroBar'
 import { CleanConfirmDialog } from './components/CleanConfirmDialog'
@@ -71,6 +71,17 @@ declare global {
 
 const nowSecs = () => Math.floor(Date.now() / 1000)
 
+// The main process's reason, without Electron's IPC wrapper around it.
+const settingsFailure = (what: string, e: unknown) => {
+  const why = String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']*': (Error: )?/, '')
+  // Only a file that cannot be read is the user's to fix. A failed write
+  // (disk full) leaves a good file that must not be removed.
+  const advice = why.startsWith('Could not read the settings file ')
+    ? ' Fix or remove that file, then reopen dscan. Removing it resets your settings, including excluded folders.'
+    : ''
+  return `${what} ${why}.${advice}`
+}
+
 export default function App() {
   const [s, dispatch] = useReducer(reduce, undefined, initialState)
   const projectsRoot = useRef('~')
@@ -85,7 +96,7 @@ export default function App() {
   // Clean up rows the user had unticked, kept across a rescan they did not ask
   // for, so the default selection cannot tick them again.
   const unticked = useRef(new Set<string>())
-  const [settingsError, setSettingsError] = useState(false)
+  const [settingsError, setSettingsError] = useState('')
   const [trashTarget, setTrashTarget] = useState<TreeNode | null>(null)
 
   const [menuOpen, setMenuOpen] = useState(false)
@@ -109,9 +120,9 @@ export default function App() {
         dispatch({ type: 'setSettings', settings: set })
         setSettingsLoaded(true)
       },
-      // settingsLoaded stays false: scanning would ignore the excludes and the
-      // schedule effect would remove the saved job.
-      () => setSettingsError(true),
+      // settingsLoaded stays false: scanning would ignore the excludes, saving
+      // would write defaults and the schedule effect would remove the saved job.
+      (e) => setSettingsError(settingsFailure('Could not load your settings, so nothing was scanned.', e)),
     )
     // History lives in the engine; it answers with a `history` event and pushes
     // a fresh one after every clean and scan.
@@ -136,12 +147,12 @@ export default function App() {
   // On macOS, run the apps scan once on mount to learn the host arch (drives
   // Apps-tab visibility) and pre-populate the list for when the tab is opened.
   useEffect(() => {
-    if (platform === 'darwin' && !startedApps.current) {
+    if (platform === 'darwin' && settingsLoaded && !startedApps.current) {
       startedApps.current = true
       scanApps()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [platform])
+  }, [platform, settingsLoaded])
 
   // (Re)apply the OS scheduled-scan job when the schedule settings change.
   // Not before settings load: the initial 'off' would remove the saved job.
@@ -161,7 +172,17 @@ export default function App() {
   )
   const cleanupRegrowth = useMemo(() => visibleRegrowth(history, excludes, 'cleanup'), [history, excludes])
 
+  // Nothing is saved or scanned until the settings are in: the excludes are not
+  // known yet, or never will be if they could not be loaded.
+  const saveSettings = (partial: Partial<Settings>) => {
+    if (!settingsLoaded) return
+    window.dscan
+      .setSettings(partial)
+      .catch((e) => setSettingsError(settingsFailure('Could not save your settings.', e)))
+  }
+
   const scanCleanup = () => {
+    if (!settingsLoaded) return
     touched.current.cleanup = false
     dispatch({ type: 'startScan', tab: 'cleanup' })
     window.dscan.send({ cmd: 'scan', kind: 'caches', excludes })
@@ -180,6 +201,7 @@ export default function App() {
     window.dscan.send({ cmd: 'map', root: root === '~' ? '' : root, excludes })
   }
   const scanToolchains = () => {
+    if (!settingsLoaded) return
     touched.current.toolchains = false
     dispatch({ type: 'startScan', tab: 'toolchains' })
     window.dscan.send({ cmd: 'scan', kind: 'toolchains' })
@@ -187,8 +209,14 @@ export default function App() {
 
   const startedApps = useRef(false)
   const scanApps = () => {
+    if (!settingsLoaded) return
     dispatch({ type: 'startScan', tab: 'apps' })
     window.dscan.send({ cmd: 'apps' })
+  }
+
+  // Saving from the modal before the settings are in would write the defaults.
+  const openSettings = () => {
+    if (settingsLoaded) dispatch({ type: 'openModal', modal: 'settings' })
   }
 
   const showApps = platform === 'darwin' && s.apps.hostAppleSilicon
@@ -203,7 +231,6 @@ export default function App() {
           ? false
           : activeTab(s).scanning
   const reloadCurrent = () => {
-    if (!settingsLoaded) return // the excludes are not known yet
     if (s.tab === 'cleanup') {
       unticked.current.clear()
       scanCleanup()
@@ -228,7 +255,7 @@ export default function App() {
         reloadCurrent()
       } else if (mod && e.key === ',') {
         e.preventDefault()
-        dispatch({ type: 'openModal', modal: 'settings' })
+        openSettings()
       } else if (mod && /^[1-9]$/.test(e.key)) {
         const target = tabs[Number(e.key) - 1]
         if (target) {
@@ -321,7 +348,7 @@ export default function App() {
   }
   const setProjectsPref = (partial: { projectsView?: ProjectsLayout; projectsSort?: SortBy }) => {
     dispatch({ type: 'setSettings', settings: { ...s.settings, ...partial } })
-    window.dscan.setSettings(partial)
+    saveSettings(partial)
   }
 
   // Excluded or vanished items must never stay selected: drop their ids whenever
@@ -387,28 +414,34 @@ export default function App() {
     window.dscan.send({ cmd: 'clean', ids, tab: 'projects' })
   }
   const onChangeFolder = async () => {
+    if (!settingsLoaded) return
     const dir = await window.dscan.pickFolder()
     if (dir) {
       scanProjects(dir)
-      window.dscan.setSettings({ lastProjectRoot: dir })
+      saveSettings({ lastProjectRoot: dir })
     }
   }
   const onExclude = (item: ItemDTO) => {
-    const next = [...excludes, excludeTargetFor(item)]
+    const target = excludeTargetFor(item)
+    // A row directly under the disk root has the root as its folder.
+    if (!canExclude(target)) return setSettingsError(ROOT_EXCLUDE_REFUSED)
+    const next = [...excludes, target]
     dispatch({ type: 'setSettings', settings: { ...s.settings, excludes: next } })
-    window.dscan.setSettings({ excludes: next })
+    saveSettings({ excludes: next })
   }
   const onMapExclude = (path: string) => {
+    if (!canExclude(path)) return setSettingsError(ROOT_EXCLUDE_REFUSED)
     const next = [...excludes, path]
     dispatch({ type: 'setSettings', settings: { ...s.settings, excludes: next } })
-    window.dscan.setSettings({ excludes: next })
+    saveSettings({ excludes: next })
     scanMap(mapRoot.current)
   }
   const onMapChangeFolder = async () => {
+    if (!settingsLoaded) return
     const dir = await window.dscan.pickFolder()
     if (dir) {
       scanMap(dir)
-      window.dscan.setSettings({ lastProjectRoot: dir })
+      saveSettings({ lastProjectRoot: dir })
     }
   }
   const confirmTrash = () => {
@@ -443,7 +476,7 @@ export default function App() {
           }}
           onSettings={() => {
             setMenuOpen(false)
-            dispatch({ type: 'openModal', modal: 'settings' })
+            openSettings()
           }}
           onHistory={() => {
             setMenuOpen(false)
@@ -474,7 +507,7 @@ export default function App() {
           reclaimable={selectedTotal(items, t.selection)}
           disk={t.disk}
           onClean={s.tab === 'projects' ? openCleanPlan : doClean}
-          busy={s.pendingCleanIds.length > 0 || s.cleanPlan !== null}
+          busy={!settingsLoaded || s.pendingCleanIds.length > 0 || s.cleanPlan !== null}
         />
       )}
       {s.tab === 'cleanup' && (
@@ -565,8 +598,8 @@ export default function App() {
       )}
 
       {settingsError && (
-        <div role="alert" className="border-t border-line bg-surface px-5 py-2 text-[12.5px] text-review">
-          Could not load your settings, so nothing was scanned. Restart dscan.
+        <div role="alert" className="break-words border-t border-line bg-surface px-5 py-2 text-[12.5px] text-review">
+          {settingsError}
         </div>
       )}
 
@@ -617,7 +650,7 @@ export default function App() {
           settings={s.settings}
           onChange={(set: Settings) => {
             dispatch({ type: 'setSettings', settings: set })
-            window.dscan.setSettings(set)
+            saveSettings(set)
           }}
           onClose={closeModal}
         />

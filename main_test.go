@@ -424,6 +424,15 @@ func TestLoadExcludes(t *testing.T) {
 		{"excludes not an array", writeSettings(t, `{"excludes":"/a"}`), nil, true},
 		{"excludes element not a string", writeSettings(t, `{"excludes":["/a",3]}`), nil, true},
 		{"directory instead of file", t.TempDir(), nil, true},
+		{"empty list", writeSettings(t, `{"excludes":[]}`), nil, false},
+		{"null file", writeSettings(t, `null`), nil, true},
+		{"null excludes", writeSettings(t, `{"excludes":null}`), nil, true},
+		{"only a null entry", writeSettings(t, `{"excludes":[null]}`), nil, true},
+		{"null entry among others", writeSettings(t, `{"excludes":["/a",null]}`), []string{"/a"}, true},
+		{"relative entry among others", writeSettings(t, `{"excludes":["x","/a"]}`), []string{"/a"}, true},
+		{"duplicate key, first a string", writeSettings(t, `{"excludes":"x","excludes":["/a"]}`), nil, true},
+		{"duplicate key, first a number", writeSettings(t, `{"excludes":30,"excludes":[]}`), nil, true},
+		{"duplicate key, first a bad entry", writeSettings(t, `{"excludes":[3],"excludes":[]}`), nil, true},
 		{"cleaned and empty skipped", writeSettings(t, `{"excludes":["/a/b/","","/c//d/../e"]}`), []string{"/a/b", "/c/e"}, false},
 		{"tilde", writeSettings(t, `{"excludes":["~/x"]}`), nil, true},
 		{"relative", writeSettings(t, `{"excludes":["x/y"]}`), nil, true},
@@ -465,6 +474,19 @@ func TestNotifyPlan(t *testing.T) {
 	}
 }
 
+// The interactive run lists with whatever it gets and warns, so it must keep
+// the entries that are good; --yes and notify act on the error alone.
+func TestPartlyBadExcludes(t *testing.T) {
+	path := writeSettings(t, `{"excludes":["/a",null]}`)
+	ex, err := cliExcludes(t.TempDir(), path, true, false)
+	if err == nil || len(ex) != 1 || ex[0] != "/a" {
+		t.Errorf("cliExcludes = %v, %v; want [/a] and an error", ex, err)
+	}
+	if ex, ac := notifyPlan(path, true, false, true); ex != nil || ac {
+		t.Errorf("notifyPlan = %v, %v; want nil, false", ex, ac)
+	}
+}
+
 func TestRunNotifyHonoursSettings(t *testing.T) {
 	for _, c := range []struct {
 		name     string
@@ -475,6 +497,9 @@ func TestRunNotifyHonoursSettings(t *testing.T) {
 		}},
 		{"unreadable settings", func(string) string { return writeSettings(t, `{"excludes":`) }},
 		{"missing settings path", func(home string) string { return filepath.Join(home, "gone.json") }},
+		{"null file", func(string) string { return writeSettings(t, `null`) }},
+		{"null excludes", func(string) string { return writeSettings(t, `{"excludes":null}`) }},
+		{"null entry", func(string) string { return writeSettings(t, `{"excludes":[null]}`) }},
 		{"dangling settings symlink", func(home string) string {
 			p := filepath.Join(home, "settings.json")
 			if err := os.Symlink(filepath.Join(home, "gone.json"), p); err != nil {
@@ -591,6 +616,10 @@ func TestRunYes(t *testing.T) {
 		}, false, false},
 		{"malformed default file", func(t *testing.T, home string) (string, bool, bool) {
 			writeDesktopSettings(t, home, bad)
+			return "", false, false
+		}, true, false},
+		{"null excludes in default file", func(t *testing.T, home string) (string, bool, bool) {
+			writeDesktopSettings(t, home, `{"excludes":null}`)
 			return "", false, false
 		}, true, false},
 		{"unreadable default file", func(t *testing.T, home string) (string, bool, bool) {
