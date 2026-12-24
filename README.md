@@ -259,6 +259,9 @@ same shape the desktop app uses, and `--yes` adds a `clean` object. Each entry i
 | `not-a-project` | under a dot folder or `Library` directly in a home folder, inside an app bundle, a dependency or a packaged app, a control character in its path, or no project file beside it |
 | `recent` | the project changed within `--older-than`, or that could not be checked |
 
+A run that is refused (status 2, or status 1 before the scan) prints no JSON
+document: stdout is empty and the reason is on stderr.
+
 Without `--yes`, a top-level `warnings` list of texts is present when excluded
 folders may not be honoured: the settings could not be read, or an `--exclude`
 path does not exist. Check it before you act on `items`.
@@ -316,8 +319,9 @@ go build -o ~/.local/bin/dscan .   # ensure ~/.local/bin is on your PATH
   - Trashing never overwrites an existing trashed item and works across
     filesystems (copy + remove fallback).
 - KEEP (SSH keys, keyrings, Postman and WhatsApp data, kept toolchain versions,
-  Xcode DerivedData while Xcode runs, folders holding one you excluded) → shown
-  but never selectable.
+  Xcode DerivedData while Xcode runs, large folders holding one you excluded) →
+  shown but never selectable. Scans do not list caches, build artifacts and
+  toolchain versions that hold an excluded folder.
 - Rows removed by a tool command do not go to the Trash and are permanent:
   iOS simulator runtimes (REVIEW, via `simctl`) and cleanups such as
   `brew cleanup -s` (SAFE).
