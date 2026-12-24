@@ -1,0 +1,135 @@
+package history
+
+import (
+	"testing"
+	"time"
+)
+
+const mib = int64(1 << 20)
+
+func rm(path string, bytes, left int64) CleanItem {
+	return CleanItem{Path: path, Label: path, Bytes: bytes, Method: "remove", Left: left}
+}
+
+func TestRegrowth(t *testing.T) {
+	cleans := []Clean{
+		{At: 100, Items: []CleanItem{
+			rm("/back", 900*mib, 0),         // comes back: counts
+			rm("/residue", 500*mib, 40*mib), // 41 MiB there, 40 were never removed: under 1 MiB of growth
+			rm("/tiny", 300*mib, 0),         // 512 KiB back: noise
+			rm("/twice", 100*mib, 0),        // superseded by the clean at 300
+			{Path: "/trashed", Label: "t", Bytes: 800 * mib, Method: "trash"},
+			{Path: "/failed", Label: "f", Bytes: 800 * mib, Method: "remove", Err: "busy"},
+		}},
+		{At: 300, Items: []CleanItem{rm("/twice", 70*mib, 0)}},
+		{At: 900, Items: []CleanItem{rm("/later", 50*mib, 0)}}, // cleaned after the snapshot
+	}
+	scans := []Scan{
+		{At: 50, Kind: "cleanup", Items: []ScanItem{{Path: "/back", Label: "back", Bytes: 999 * mib}}}, // not the newest
+		{At: 500, Kind: "cleanup", Items: []ScanItem{
+			{Path: "/back", Label: "back", Bytes: 200 * mib},
+			{Path: "/residue", Label: "residue", Bytes: 41*mib - 1},
+			{Path: "/tiny", Label: "tiny", Bytes: mib / 2},
+			{Path: "/twice", Label: "twice", Bytes: 30 * mib},
+			{Path: "/trashed", Label: "t", Bytes: 800 * mib},
+			{Path: "/failed", Label: "f", Bytes: 800 * mib},
+			{Path: "/later", Label: "later", Bytes: 60 * mib},
+			{Path: "/never-cleaned", Label: "n", Bytes: 700 * mib},
+			{Path: "/both", Label: "both", Bytes: 10 * mib},
+		}},
+		{At: 400, Kind: "projects", Items: []ScanItem{
+			{Path: "/proj/node_modules", Label: "proj", Bytes: 80 * mib},
+			{Path: "/both", Label: "both", Bytes: 10 * mib},
+		}},
+	}
+	cleans = append(cleans, Clean{At: 200, Items: []CleanItem{rm("/proj/node_modules", 90*mib, 0), rm("/both", 20*mib, 0)}})
+
+	got := Regrowth(cleans, scans)
+
+	want := []struct {
+		path, kind     string
+		bytes, at, was int64
+	}{
+		{"/back", "cleanup", 200 * mib, 100, 900 * mib},
+		{"/proj/node_modules", "projects", 80 * mib, 200, 90 * mib},
+		{"/twice", "cleanup", 30 * mib, 300, 70 * mib},
+		{"/both", "cleanup", 10 * mib, 200, 20 * mib}, // seen in two kinds, counted once (newest snapshot)
+	}
+	if len(got.Items) != len(want) {
+		t.Fatalf("want %d rows, got %+v", len(want), got.Items)
+	}
+	var sum int64
+	for i, w := range want {
+		g := got.Items[i]
+		if g.Path != w.path || g.Kind != w.kind || g.Bytes != w.bytes || g.CleanedAt != w.at || g.CleanedBytes != w.was {
+			t.Errorf("row %d: want %+v, got %+v", i, w, g)
+		}
+		sum += w.bytes
+	}
+	if got.Bytes != sum || got.AsOf != 500 {
+		t.Errorf("total=%d (want %d) asOf=%d (want 500)", got.Bytes, sum, got.AsOf)
+	}
+}
+
+func TestRegrowthWithNothing(t *testing.T) {
+	if got := Regrowth(nil, nil); got.Bytes != 0 || len(got.Items) != 0 || got.AsOf != 0 {
+		t.Fatalf("empty history has no regrowth: %+v", got)
+	}
+}
+
+func TestSummarize(t *testing.T) {
+	now := time.Date(2026, 11, 14, 12, 0, 0, 0, time.UTC)
+	at := func(y int, m time.Month, d int) int64 { return time.Date(y, m, d, 9, 0, 0, 0, time.UTC).Unix() }
+	var cleans []Clean
+	cleans = append(cleans, Clean{At: at(2025, 10, 1), Freed: 1000, Count: 3})                                               // before the 12-month window
+	cleans = append(cleans, Clean{At: time.Date(2026, 11, 1, 0, 0, 0, 0, time.UTC).Unix(), Freed: 50, Trashed: 5, Count: 1}) // first second of November
+	cleans = append(cleans, Clean{At: at(2026, 10, 31), Freed: 7, Count: 1})
+	big := Clean{At: at(2026, 11, 10), Freed: 600, Count: 40}
+	for i := 0; i < 40; i++ {
+		big.Items = append(big.Items, CleanItem{Path: "/p", Label: "p", Bytes: int64(40 - i), Method: "remove"})
+	}
+	cleans = append(cleans, big)
+	for i := 0; i < 40; i++ { // more than the wire cap, all in December 2025
+		cleans = append(cleans, Clean{At: at(2025, 12, 1) + int64(i), Freed: 1, Count: 1})
+	}
+	scans := []Scan{
+		{At: 10, Kind: "cleanup", Free: 100, Total: 500, Reclaimable: 9},
+		{At: 20, Kind: "projects", Free: 1, Total: 500, Reclaimable: 1},
+		{At: 30, Kind: "cleanup", Free: 150, Total: 500, Reclaimable: 4},
+		{At: 40, Kind: "cleanup"}, // no disk info: skipped
+	}
+
+	sum := Summarize(cleans, scans, now)
+
+	if sum.Freed != 1000+50+7+600+40 || sum.Trashed != 5 || sum.Cleans != 44 || sum.Since != at(2025, 10, 1) {
+		t.Fatalf("all-time totals wrong: %+v", sum)
+	}
+	if len(sum.Months) != 12 {
+		t.Fatalf("want 12 month buckets, got %d", len(sum.Months))
+	}
+	if first := time.Unix(sum.Months[0].Start, 0).UTC(); first.Year() != 2025 || first.Month() != time.December || first.Day() != 1 {
+		t.Errorf("window should start on 2025-12-01, got %v", first)
+	}
+	nov, oct, dec := sum.Months[11], sum.Months[10], sum.Months[0]
+	if nov.Freed != 650 || nov.Trashed != 5 || nov.Cleans != 2 {
+		t.Errorf("November bucket (boundary clean belongs here): %+v", nov)
+	}
+	if oct.Freed != 7 || oct.Cleans != 1 {
+		t.Errorf("October bucket: %+v", oct)
+	}
+	if dec.Cleans != 40 {
+		t.Errorf("December 2025 bucket: %+v", dec)
+	}
+	if len(sum.Recent) != 30 || sum.Recent[0].At != at(2026, 11, 10) {
+		t.Fatalf("recent is newest first and capped at 30: n=%d first=%d", len(sum.Recent), sum.Recent[0].At)
+	}
+	if n := len(sum.Recent[0].Items); n != 20 || sum.Recent[0].Count != 40 {
+		t.Errorf("recent items are capped at 20, count stays: n=%d count=%d", n, sum.Recent[0].Count)
+	}
+	if len(big.Items) != 40 {
+		t.Error("Summarize must not modify its input")
+	}
+	if len(sum.Disk) != 2 || sum.Disk[0].Free != 100 || sum.Disk[1].Free != 150 || sum.Disk[1].Reclaimable != 4 {
+		t.Errorf("disk points come from cleanup snapshots with disk info, oldest first: %+v", sum.Disk)
+	}
+}
