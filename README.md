@@ -191,7 +191,8 @@ select there, including folders with git-tracked files or a repository inside, i
 deleted permanently. Its confirm screen warns about uncommitted git changes or a
 git status that could not be checked, programs using the files, a process check
 that could not run or finish, and excluded folders that are unknown. Without a
-usable `git` it shows no git warning at all.
+usable `git`, it says for each project in a repository that its git status could
+not be checked.
 
 The process check uses `lsof`. If it is missing, fails or times out, `--yes`
 still cleans and says so. On a system without `lsof` installed (some minimal
@@ -322,8 +323,9 @@ go build -o ~/.local/bin/dscan .   # ensure ~/.local/bin is on your PATH
   `brew cleanup -s` (SAFE).
 - In the app and the checklist, a confirm screen summarizes what will be cleaned
   before anything is touched (`--yes` has none). For projects it also warns about
-  uncommitted git changes and running programs that are using the files (without
-  a usable `git` it shows no git warning at all).
+  uncommitted git changes and running programs that are using the files. Without
+  a usable `git`, the checklist says the git status could not be checked; the app
+  shows no git warning.
   `--dry-run` performs no deletion at all.
 - dscan keeps a local log of its cleans and scans (names, paths, sizes and
   results, never file contents) in its config directory:

@@ -52,7 +52,7 @@ func stubOpts(run func(ctx context.Context, root string) (string, error)) gitOpt
 		perRoot:     time.Second,
 		concurrency: 4,
 		lookPath:    func(string) (string, error) { return "/usr/local/bin/git", nil },
-		cltOK:       func() bool { return true },
+		cltOK:       func(context.Context) bool { return true },
 		run:         run,
 	}
 }
@@ -181,7 +181,7 @@ func TestGitStatesMacCLTGate(t *testing.T) {
 			})
 			o.goos = c.goos
 			o.lookPath = func(string) (string, error) { return c.git, nil }
-			o.cltOK = func() bool { return c.clt }
+			o.cltOK = func(context.Context) bool { return c.clt }
 			gitStates(context.Background(), []string{fakeRepo(t)}, o)
 			if ran := calls.Load() == 1; ran != c.wantRun {
 				t.Errorf("ran=%v, want %v", ran, c.wantRun)
@@ -250,5 +250,29 @@ func TestGitStatesDoesNotRunRepoFsmonitor(t *testing.T) {
 	gitStates(context.Background(), []string{repo}, defaultGitOpts("linux"))
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("the repo's core.fsmonitor command was executed by gitStates")
+	}
+}
+
+// stubXcodeSelect puts an xcode-select running script first on PATH.
+func stubXcodeSelect(t *testing.T, script string) {
+	t.Helper()
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "xcode-select"), []byte("#!/bin/sh\n"+script+"\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+"/usr/bin"+string(os.PathListSeparator)+"/bin")
+}
+
+func TestGitStatesToolsCheckHonoursTheBudget(t *testing.T) {
+	stubXcodeSelect(t, "exec sleep 20")
+	o := defaultGitOpts("darwin")
+	o.lookPath = func(string) (string, error) { return "/usr/bin/git", nil }
+	o.run = func(context.Context, string) (string, error) { t.Error("git must not run"); return "", nil }
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	gitStates(ctx, []string{fakeRepo(t)}, o)
+	if took := time.Since(start); took > 15*time.Second {
+		t.Errorf("took %s with a budget of 100ms", took)
 	}
 }

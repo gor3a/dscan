@@ -16,7 +16,7 @@ type gitOpts struct {
 	perRoot     time.Duration
 	concurrency int
 	lookPath    func(file string) (string, error)
-	cltOK       func() bool // darwin: Xcode Command Line Tools are installed
+	cltOK       func(ctx context.Context) bool // darwin: Xcode Command Line Tools are installed
 	run         func(ctx context.Context, root string) (stdout string, err error)
 }
 
@@ -26,8 +26,10 @@ func defaultGitOpts(goos string) gitOpts {
 		perRoot:     3 * time.Second,
 		concurrency: 4,
 		lookPath:    exec.LookPath,
-		cltOK:       func() bool { return exec.Command("xcode-select", "-p").Run() == nil },
-		run:         runGitStatus,
+		cltOK: func(ctx context.Context) bool {
+			return exec.CommandContext(ctx, "xcode-select", "-p").Run() == nil
+		},
+		run: runGitStatus,
 	}
 }
 
@@ -41,7 +43,7 @@ func gitStates(ctx context.Context, roots []string, o gitOpts) []gitState {
 	if err != nil {
 		return nil
 	}
-	if o.goos == "darwin" && gitPath == "/usr/bin/git" && !o.cltOK() {
+	if o.goos == "darwin" && gitPath == "/usr/bin/git" && !o.cltOK(ctx) {
 		return nil // the macOS git stub would open the Command Line Tools installer
 	}
 

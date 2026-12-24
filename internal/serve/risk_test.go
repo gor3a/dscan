@@ -96,3 +96,38 @@ func TestCheckRisksExpiredContextIsTimedOut(t *testing.T) {
 		t.Error("an expired budget must be reported as timedOut")
 	}
 }
+
+// Without a usable git the CLI must be able to say that nothing was checked.
+// The sidecar's gitStates still reports no entries (TestGitStatesGitAbsent).
+func TestCheckRisksUnusableGitIsUnknown(t *testing.T) {
+	check := func(t *testing.T, goos string) {
+		t.Helper()
+		repo, plain := fakeRepo(t), t.TempDir()
+		sub := filepath.Join(repo, "packages", "a")
+		if err := os.MkdirAll(sub, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		var arts []PlanArtifact
+		for _, p := range []string{sub, repo, plain, "", sub} {
+			arts = append(arts, PlanArtifact{ID: p, Path: filepath.Join(plain, "node_modules"), Project: p})
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+		defer cancel()
+		got := CheckRisks(ctx, goos, arts).Git
+		want := []GitStatus{{Project: sub, State: "unknown"}, {Project: repo, State: "unknown"}}
+		if len(got) != 2 || got[0] != want[0] || got[1] != want[1] {
+			t.Errorf("git = %+v, want %+v", got, want)
+		}
+	}
+	t.Run("no git", func(t *testing.T) {
+		t.Setenv("PATH", t.TempDir())
+		check(t, "linux")
+	})
+	t.Run("no macOS tools", func(t *testing.T) {
+		if _, err := os.Stat("/usr/bin/git"); err != nil {
+			t.Skip("no /usr/bin/git")
+		}
+		stubXcodeSelect(t, "exit 2")
+		check(t, "darwin")
+	})
+}

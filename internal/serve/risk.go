@@ -32,7 +32,8 @@ type Risks struct {
 // changes and which of the current user's processes are using the artifacts'
 // files. It is the same check the sidecar's cleanPlan runs, for a caller that
 // is itself the user's foreground program (the CLI): only the caller and its
-// own children are left out of the process list. Read-only; bounded by ctx.
+// own children are left out of the process list, and projects are "unknown"
+// when git is not usable. Read-only; bounded by ctx.
 func CheckRisks(ctx context.Context, goos string, arts []PlanArtifact) Risks {
 	items := make([]planItem, 0, len(arts))
 	roots := make([]string, 0, len(arts))
@@ -46,6 +47,9 @@ func CheckRisks(ctx context.Context, goos string, arts []PlanArtifact) Risks {
 	go func() {
 		defer wg.Done()
 		r.Git = gitStates(ctx, roots, defaultGitOpts(goos))
+		if len(r.Git) == 0 {
+			r.Git = unknownRepos(roots)
+		}
 	}()
 	go func() {
 		defer wg.Done()
@@ -54,4 +58,19 @@ func CheckRisks(ctx context.Context, goos string, arts []PlanArtifact) Risks {
 	wg.Wait()
 	r.TimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
 	return r
+}
+
+// unknownRepos lists each distinct root inside a git repository as unknown.
+// gitStates has an entry for every such root unless git itself is not usable,
+// so after an empty answer these are the projects nobody checked.
+func unknownRepos(roots []string) []GitStatus {
+	var out []GitStatus
+	seen := map[string]bool{"": true}
+	for _, r := range roots {
+		if !seen[r] && inGitRepo(r) {
+			out = append(out, GitStatus{Project: r, State: "unknown"})
+		}
+		seen[r] = true
+	}
+	return out
 }
