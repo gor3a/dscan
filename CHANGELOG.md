@@ -77,8 +77,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   --yes` therefore cleans nothing. `dscan projects --yes` needs a named folder,
   refuses a home folder, and skips artifacts that are in use, hold git-tracked
   files or a repository, sit under a dot folder, `Library`, an app bundle or a
-  dependency tree, have no project file, or (with `--older-than`) belong to a
-  recently changed project. These can still be cleaned from the checklist.
+  dependency tree, have a control character in their path or no project file, or
+  (with `--older-than`) belong to a recently changed project. These can still be
+  cleaned from the checklist. Without `lsof`, artifacts in use are not detected
+  and are cleaned.
 - `dscan` now exits with status 1 when a clean action fails.
 - Without a terminal, `dscan` prints a listing instead of trying to open the
   checklist.

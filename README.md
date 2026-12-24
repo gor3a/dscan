@@ -155,6 +155,7 @@ It skips artifacts that:
 - are inside a dependency or vendored tree below the folder you name (`vendor`,
   `site-packages`, `bower_components`, `Pods`, `Carthage`) or a packaged app's
   `resources/app`;
+- have a control character (tab, newline and similar) in their path;
 - have no project file beside them (`package.json` for the JavaScript kinds,
   a Gradle build or settings file for `.gradle`; `__pycache__` needs none);
 - contain files tracked by git, are a git repository, hold one directly inside
@@ -168,7 +169,8 @@ Skipped artifacts are still listed, and you can clean them from the checklist
 skipped.
 
 The process check uses `lsof`. If it is missing, fails or times out, `--yes`
-still cleans and says so. Uncommitted changes elsewhere in the project only
+still cleans and says so. On a system without `lsof` installed (some minimal
+Linux systems), artifacts that are in use are therefore **not** protected. Uncommitted changes elsewhere in the project only
 produce a warning, printed after the clean.
 
 `--yes` does **not** protect:
@@ -223,7 +225,7 @@ same shape the desktop app uses, and `--yes` adds a `clean` object. Each entry i
 | `command` | would run a tool command |
 | `in-use` | a running process is using the artifact |
 | `tracked` | git tracks files in it, it is or holds a repository, or that could not be checked |
-| `not-a-project` | under a dot folder, `Library` or an app bundle, inside a dependency or packaged app, or no project file beside it |
+| `not-a-project` | under a dot folder, `Library` or an app bundle, inside a dependency or packaged app, a control character in its path, or no project file beside it |
 | `recent` | the project changed within `--older-than`, or that could not be checked |
 
 Exit codes:
