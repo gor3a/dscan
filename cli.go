@@ -38,6 +38,8 @@ type cliEnv struct {
 	openHist func() *history.Store
 	// risks is the read-only git/process check run before a projects clean.
 	risks func(ctx context.Context, arts []serve.PlanArtifact) serve.Risks
+	// homes are the account home folders projects --yes keeps out of, besides home.
+	homes func() []string
 	// pick runs the interactive checklist and returns the confirmed selection.
 	pick func(c checklist) ([]rules.Item, bool, error)
 }
@@ -52,9 +54,11 @@ func newCLIEnv() *cliEnv {
 		now:      time.Now,
 		openHist: openHistory,
 		risks: func(ctx context.Context, arts []serve.PlanArtifact) serve.Risks {
+			addSystemDirs()
 			return serve.CheckRisks(ctx, runtime.GOOS, arts)
 		},
-		pick: pickInteractive,
+		homes: accountHomes,
+		pick:  pickInteractive,
 	}
 }
 

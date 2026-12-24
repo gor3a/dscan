@@ -39,7 +39,7 @@ func workTree(t *testing.T, home string) string {
 	mkfile(t, filepath.Join(work, "shop", ".next", "f"), 1000)
 	mkfile(t, filepath.Join(work, "api", "package.json"), 2)
 	mkfile(t, filepath.Join(work, "api", "node_modules", "f"), 500)
-	return work
+	return resolved(work) // the command scans and reports resolved paths
 }
 
 func TestProjectsJSONListsArtifactsBiggestProjectFirst(t *testing.T) {
@@ -264,6 +264,7 @@ func TestRiskLinesWording(t *testing.T) {
 	}, label)
 	want := []string{
 		"uncommitted changes in /w/shop",
+		"couldn't check git status in /w/x",
 		"node (pid 7) is running in shop/node_modules",
 		"Deleting files that running programs have open can crash them or make them recreate the files.",
 	}
@@ -463,7 +464,7 @@ func TestHoldsFolder(t *testing.T) {
 
 func TestProjectsDashFolderAfterDoubleDash(t *testing.T) {
 	c := newTestCLI(t)
-	mkfile(t, filepath.Join(c.home, "-odd", "node_modules", "f"), 10)
+	project(t, filepath.Join(c.home, "-odd"))
 	if code := c.run([]string{"projects", "--yes", "--", "-odd"}); code != exitOK {
 		t.Fatalf("code=%d stderr=%s", code, c.errOut.String())
 	}

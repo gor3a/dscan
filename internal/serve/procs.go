@@ -22,7 +22,7 @@ type lsofTarget struct {
 
 // lockersOf lists the current user's processes that have a working directory or
 // an open file under any planned artifact. It is read-only. unavailable is true
-// when lsof could not be started. The exit code is ignored: lsof exits 1 on
+// when lsof could not be started or listed no process at all. The exit code is ignored: lsof exits 1 on
 // permission warnings and when nothing matched, but its output is still valid.
 func lockersOf(ctx context.Context, items []planItem) ([]procInfo, bool) {
 	return lockersExcluding(ctx, items, os.Getpid(), os.Getppid())
@@ -49,6 +49,8 @@ func lockersExcluding(ctx context.Context, items []planItem, self, parent int) (
 	// -u only this user's processes (cheaper, and others cannot be touched anyway).
 	cmd := exec.CommandContext(ctx, "lsof", "-w", "-n", "-P", "-b", "-u", strconv.Itoa(os.Getuid()), "-F", "pcRfn")
 	cmd.WaitDelay = 500 * time.Millisecond // a killed lsof must not hold the pipe open
+	// In the C locale (cron) lsof escapes non-ASCII names, which then match nothing.
+	cmd.Env = append(os.Environ(), "LC_ALL=en_US.UTF-8")
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
 		return nil, true
@@ -56,9 +58,13 @@ func lockersExcluding(ctx context.Context, items []planItem, self, parent int) (
 	if err := cmd.Start(); err != nil {
 		return nil, true // lsof missing or not runnable
 	}
-	procs := parseLsof(stdout, targets, self, parent)
+	// lsof lists every process of the user, itself included: output that does
+	// not start with one means it failed and nothing was checked.
+	out := bufio.NewReader(stdout)
+	first, _ := out.Peek(1)
+	procs := parseLsof(out, targets, self, parent)
 	_ = cmd.Wait()
-	return procs, false
+	return procs, ctx.Err() == nil && string(first) != "p" // a timeout is its own report
 }
 
 // parseLsof reads `lsof -F pcRfn` output: `p` starts a process, `R` is its

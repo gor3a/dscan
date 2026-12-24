@@ -48,6 +48,7 @@ func newTestCLIAt(t *testing.T, home string) *testCLI {
 		stdout: c.out, stderr: c.errOut,
 		now:   time.Now,
 		risks: func(context.Context, []serve.PlanArtifact) serve.Risks { return serve.Risks{} },
+		homes: func() []string { return nil }, // never the real accounts
 		openHist: func() *history.Store {
 			c.opened++
 			return c.hist

@@ -56,11 +56,14 @@ func (e *cliEnv) runProjects(args []string) int {
 		fmt.Fprintln(e.stderr, "dscan: cannot resolve the folder: home or working directory unknown")
 		return exitError
 	}
+	root = canonicalRoot(root) // before anything looks at it
 	if info, err := os.Stat(root); err != nil || !info.IsDir() {
 		return e.usageError(fs, "%s is not a folder", printable(root))
 	}
-	if fi, err := os.Lstat(root); err == nil && fi.Mode()&os.ModeSymlink != 0 {
-		root = resolved(root) // the walk does not enter a symlink, not even as its root
+	for _, k := range kinds {
+		if !slices.Contains(projectKinds, k) {
+			return e.usageError(fs, "--kind %q is unknown; the kinds are %s", k, strings.Join(projectKinds, ", "))
+		}
 	}
 	var minAge time.Duration
 	if olderThan.set { // an empty value must not mean "any age"
@@ -81,9 +84,16 @@ func (e *cliEnv) runProjects(args []string) int {
 			fmt.Fprintln(e.stderr, "dscan: refusing to clean:", errNoHome)
 			return exitError
 		}
-		if holdsFolder(root, e.home) || holdsFolder(root, resolved(e.home)) {
-			return e.usageError(fs, "--yes refuses %s because it contains your whole home folder; name a projects folder inside it", printable(root))
+		if slices.ContainsFunc(e.allHomes(), func(h string) bool { return holdsFolder(root, h) }) {
+			return e.usageError(fs, "--yes refuses %s because it contains your whole home folder or another user's; name a projects folder inside yours", printable(root))
 		}
+		if insideArtifact(root) {
+			return e.usageError(fs, "--yes refuses %s: it is build output or a dependency cache, not a projects folder", printable(root))
+		}
+	}
+	if _, err := os.ReadDir(root); err != nil {
+		fmt.Fprintln(e.stderr, "dscan:", printable(err.Error()))
+		return exitError
 	}
 	excludes, warning, err := e.excludes(fs, scope, root, mode.yes)
 	if err != nil {
@@ -92,6 +102,9 @@ func (e *cliEnv) runProjects(args []string) int {
 	}
 	res := e.scanProjects(root, excludes, kinds, minAge)
 	res.warning = warning
+	if mode.yes {
+		res.guard = e.yesGuard(minAge)
+	}
 	return e.finish(res, mode)
 }
 
@@ -261,19 +274,12 @@ type warnings struct {
 	ProcsStatus string            `json:"procsStatus"` // ok | unavailable | timedOut
 }
 
-// checkRisks runs the read-only git/process check for rows found under root,
-// within the budget and until ctx is cancelled.
-func (e *cliEnv) checkRisks(ctx context.Context, root string, rows []row) serve.Risks {
-	real := resolved(root)
-	disk := onDisk(real)
+// checkRisks runs the read-only git/process check for rows within the budget
+// and until ctx is cancelled.
+func (e *cliEnv) checkRisks(ctx context.Context, rows []row) serve.Risks {
 	arts := make([]serve.PlanArtifact, 0, len(rows))
 	for _, r := range rows {
-		path := r.item.Path
-		// CheckRisks resolves symlinks itself; only the spelling needs help.
-		if rel, err := filepath.Rel(root, path); err == nil && disk != real {
-			path = filepath.Join(disk, rel)
-		}
-		arts = append(arts, serve.PlanArtifact{ID: r.dto.ID, Path: path, Project: r.dto.Project})
+		arts = append(arts, serve.PlanArtifact{ID: r.dto.ID, Path: r.item.Path, Project: r.dto.Project})
 	}
 	ctx, cancel := context.WithTimeout(ctx, riskBudget)
 	defer cancel()
@@ -301,10 +307,13 @@ func toWarnings(r serve.Risks) *warnings {
 // changes and which running programs are using the files. labelOf maps an item
 // id to the label shown for it. No lines means nothing to warn about.
 func riskLines(r serve.Risks, labelOf map[string]string) []string {
-	var git, procs []string
+	var git, unknown, procs []string
 	for _, g := range r.Git {
-		if g.State == "dirty" {
+		switch g.State {
+		case "dirty":
 			git = append(git, printable(fmt.Sprintf("uncommitted changes in %s", g.Project)))
+		case "unknown":
+			unknown = append(unknown, printable(fmt.Sprintf("couldn't check git status in %s", g.Project)))
 		}
 	}
 	for _, p := range r.Procs {
@@ -316,8 +325,9 @@ func riskLines(r serve.Risks, labelOf map[string]string) []string {
 	}
 	// The selection, and with it the order of the check, is random.
 	sort.Strings(git)
+	sort.Strings(unknown)
 	sort.Strings(procs)
-	out := append(git, procs...)
+	out := append(append(git, unknown...), procs...)
 	if len(r.Procs) > 0 {
 		out = append(out, "Deleting files that running programs have open can crash them or make them recreate the files.")
 	}

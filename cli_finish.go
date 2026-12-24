@@ -34,6 +34,9 @@ type scanResult struct {
 	snap        *history.Scan                   // history snapshot to store; nil stores none
 	yesNote     string                          // extra line --yes prints after its summary
 	withRisks   bool                            // projects: run the git/process check before cleaning
+	// guard, set for projects under --yes, gives the reason (JSON and words) to
+	// leave a row alone, or "".
+	guard func(row) (string, string)
 }
 
 func (e *cliEnv) disk(path string) *engine.Disk {
@@ -111,7 +114,7 @@ type cleanReport struct {
 
 type skipped struct {
 	ID     string `json:"id"`
-	Reason string `json:"reason"` // review | keep | command | in-use
+	Reason string `json:"reason"` // review | keep | command | in-use | tracked | not-a-project | recent
 }
 
 type cleanError struct {
@@ -213,13 +216,20 @@ func (e *cliEnv) autoClean(s scanResult, m modeFlags) (cleanRun, int) {
 			cr.Skipped = append(cr.Skipped, skipped{ID: r.dto.ID, Reason: reason})
 			continue
 		}
+		if s.guard != nil {
+			if reason, why := s.guard(r); reason != "" {
+				cr.Skipped = append(cr.Skipped, skipped{ID: r.dto.ID, Reason: reason})
+				fmt.Fprintln(e.stderr, printable(fmt.Sprintf("dscan: skipped %s: %s", r.item.Path, why)))
+				continue
+			}
+		}
 		sel = append(sel, r)
 	}
 
 	var risks serve.Risks
 	labelOf := map[string]string{}
 	if s.withRisks && len(sel) > 0 {
-		risks = e.checkRisks(context.Background(), s.root, sel)
+		risks = e.checkRisks(context.Background(), sel)
 		cr.Warnings = toWarnings(risks)
 		inUse := map[string]bool{}
 		for _, p := range risks.Procs {
@@ -302,7 +312,7 @@ func (e *cliEnv) interactive(s scanResult, m modeFlags) (cleanRun, int) {
 				rows = append(rows, r)
 				labelOf[r.dto.ID] = r.label
 			}
-			return riskLines(e.checkRisks(ctx, s.root, rows), labelOf)
+			return riskLines(e.checkRisks(ctx, rows), labelOf)
 		}
 	}
 	sel, confirmed, err := e.pick(checklist{items: items, risk: risk, warning: s.warning})
