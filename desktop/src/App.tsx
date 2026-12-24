@@ -19,6 +19,8 @@ import { ToolchainsView } from './components/ToolchainsView'
 import { MapView } from './components/MapView'
 import { AppsView } from './components/AppsView'
 import { HistoryView } from './components/HistoryView'
+import { RegrowthBanner } from './components/RegrowthBanner'
+import { visibleRegrowth } from './lib/history'
 import { ScheduleView } from './components/schedule/ScheduleView'
 import { UpdateBanner } from './components/UpdateBanner'
 import { Modal } from './components/Modal'
@@ -152,6 +154,7 @@ export default function App() {
   }, [settingsLoaded, s.settings.schedule, s.settings.scheduleAutoClean])
 
   const excludes = useMemo(() => s.settings.excludes ?? [], [s.settings.excludes])
+  const cleanupRegrowth = useMemo(() => visibleRegrowth(s.history, excludes, 'cleanup'), [s.history, excludes])
 
   const scanCleanup = () => {
     touched.current.cleanup = false
@@ -465,6 +468,13 @@ export default function App() {
           disk={t.disk}
           onClean={s.tab === 'projects' ? openCleanPlan : doClean}
           busy={s.pendingCleanIds.length > 0 || s.cleanPlan !== null}
+        />
+      )}
+      {s.tab === 'cleanup' && (
+        <RegrowthBanner
+          bytes={cleanupRegrowth.bytes}
+          labels={cleanupRegrowth.items.map((i) => i.label)}
+          onDetails={() => dispatch({ type: 'setTab', tab: 'history' })}
         />
       )}
       <ScanLine

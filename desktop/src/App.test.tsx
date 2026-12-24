@@ -627,4 +627,29 @@ describe('App history', () => {
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(send).not.toHaveBeenCalled()
   })
+
+  it('shows the regrowth banner on Clean up only, and Details opens History', async () => {
+    render(<App />)
+    await act(async () => {})
+    const regrown = (kind: 'cleanup' | 'projects') => ({
+      freed: 1,
+      trashed: 0,
+      cleans: 1,
+      months: [],
+      regrowth: {
+        bytes: 2 * 1024 ** 3,
+        asOf: NOW,
+        items: [{ path: '/h/.npm', label: 'npm cache', kind, cleanedAt: NOW - 86400, cleanedBytes: 3 * 1024 ** 3, bytes: 2 * 1024 ** 3 }],
+      },
+    })
+    act(() => emit({ event: 'history', history: regrown('projects') }))
+    expect(screen.queryByRole('status')).not.toBeInTheDocument() // projects regrowth is not a Clean up matter
+
+    act(() => emit({ event: 'history', history: regrown('cleanup') }))
+    expect(screen.getByRole('status')).toHaveTextContent('2.0 GB has grown back since you last cleaned — npm cache')
+
+    fireEvent.click(screen.getByRole('button', { name: 'Details' }))
+    expect(screen.getByRole('region', { name: 'History' })).toBeInTheDocument()
+    expect(screen.queryByRole('status')).not.toBeInTheDocument()
+  })
 })
