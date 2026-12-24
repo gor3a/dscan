@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -20,8 +21,8 @@ import (
 	"github.com/gor3a/disk-scan/internal/serve"
 )
 
-// testCLI is a cliEnv over a temp HOME with captured output, no terminal and a
-// checklist that fails the test if it is opened.
+// testCLI is a cliEnv over a temp HOME with captured output, no terminal, no
+// real git/lsof and a checklist that fails the test if it is opened.
 type testCLI struct {
 	*cliEnv
 	out, errOut *bytes.Buffer
@@ -45,7 +46,8 @@ func newTestCLIAt(t *testing.T, home string) *testCLI {
 	c.cliEnv = &cliEnv{
 		goos: "linux", home: home, cwd: home, // linux: no simctl provider
 		stdout: c.out, stderr: c.errOut,
-		now: time.Now,
+		now:   time.Now,
+		risks: func(context.Context, []serve.PlanArtifact) serve.Risks { return serve.Risks{} },
 		openHist: func() *history.Store {
 			c.opened++
 			return c.hist

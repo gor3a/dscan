@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -32,6 +33,7 @@ type scanResult struct {
 	warning     string                          // shown in the checklist, e.g. unreadable settings
 	snap        *history.Scan                   // history snapshot to store; nil stores none
 	yesNote     string                          // extra line --yes prints after its summary
+	withRisks   bool                            // projects: run the git/process check before cleaning
 }
 
 func (e *cliEnv) disk(path string) *engine.Disk {
@@ -103,11 +105,13 @@ type cleanReport struct {
 	Cleaned []string     `json:"cleaned"` // item ids
 	Skipped []skipped    `json:"skipped"`
 	Errors  []cleanError `json:"errors"`
+	// projects only, when an artifact was eligible
+	Warnings *warnings `json:"warnings,omitempty"`
 }
 
 type skipped struct {
 	ID     string `json:"id"`
-	Reason string `json:"reason"` // review | keep | command
+	Reason string `json:"reason"` // review | keep | command | in-use
 }
 
 type cleanError struct {
@@ -199,6 +203,8 @@ func (e *cliEnv) writeJSON(s scanResult, cr *cleanReport) int {
 }
 
 // autoClean is --yes: clean engine.AutoSafeSelection of the scan, nothing else.
+// For projects it first drops every artifact a running process is using, since
+// nobody is there to read a warning.
 func (e *cliEnv) autoClean(s scanResult, m modeFlags) (cleanRun, int) {
 	cr := &cleanReport{DryRun: m.dryRun, Cleaned: []string{}, Skipped: []skipped{}, Errors: []cleanError{}}
 	var sel []row
@@ -208,6 +214,27 @@ func (e *cliEnv) autoClean(s scanResult, m modeFlags) (cleanRun, int) {
 			continue
 		}
 		sel = append(sel, r)
+	}
+
+	var risks serve.Risks
+	labelOf := map[string]string{}
+	if s.withRisks && len(sel) > 0 {
+		risks = e.checkRisks(context.Background(), s.root, sel)
+		cr.Warnings = toWarnings(risks)
+		inUse := map[string]bool{}
+		for _, p := range risks.Procs {
+			inUse[p.ItemID] = true
+		}
+		kept := sel[:0]
+		for _, r := range sel {
+			labelOf[r.dto.ID] = r.item.Path
+			if inUse[r.dto.ID] {
+				cr.Skipped = append(cr.Skipped, skipped{ID: r.dto.ID, Reason: "in-use"})
+				continue
+			}
+			kept = append(kept, r)
+		}
+		sel = kept
 	}
 
 	items := make([]rules.Item, 0, len(sel))
@@ -241,6 +268,12 @@ func (e *cliEnv) autoClean(s scanResult, m modeFlags) (cleanRun, int) {
 	if s.yesNote != "" {
 		fmt.Fprintln(e.stdout, s.yesNote)
 	}
+	for _, line := range riskLines(risks, labelOf) {
+		fmt.Fprintln(e.stdout, "  ! "+line)
+	}
+	if n := countReason(cr.Skipped, "in-use"); n > 0 {
+		fmt.Fprintf(e.stdout, "Skipped %s in use by running programs.\n", count(n, "artifact"))
+	}
 	if len(cr.Errors) > 0 {
 		return ran, exitError
 	}
@@ -248,15 +281,31 @@ func (e *cliEnv) autoClean(s scanResult, m modeFlags) (cleanRun, int) {
 }
 
 // interactive opens the checklist over the scan with nothing pre-selected and
-// cleans what the user confirms.
+// cleans what the user confirms. For projects the confirm screen first shows
+// the git/process warnings for the chosen artifacts.
 func (e *cliEnv) interactive(s scanResult, m modeFlags) (cleanRun, int) {
 	items := make([]rules.Item, 0, len(s.rows))
+	byPath := map[string]row{}
 	for _, r := range s.rows {
 		it := r.item
 		it.Label = r.label
 		items = append(items, it)
+		byPath[r.item.Path] = r
 	}
-	sel, confirmed, err := e.pick(checklist{items: items, warning: s.warning})
+	var risk func(context.Context, []rules.Item) []string
+	if s.withRisks {
+		risk = func(ctx context.Context, sel []rules.Item) []string {
+			rows := make([]row, 0, len(sel))
+			labelOf := map[string]string{}
+			for _, it := range sel {
+				r := byPath[it.Path]
+				rows = append(rows, r)
+				labelOf[r.dto.ID] = r.label
+			}
+			return riskLines(e.checkRisks(ctx, s.root, rows), labelOf)
+		}
+	}
+	sel, confirmed, err := e.pick(checklist{items: items, risk: risk, warning: s.warning})
 	if err != nil {
 		fmt.Fprintln(e.stderr, "error:", err)
 		return cleanRun{}, exitError

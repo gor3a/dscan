@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,6 +16,7 @@ import (
 
 	"github.com/gor3a/disk-scan/internal/history"
 	"github.com/gor3a/disk-scan/internal/rules"
+	"github.com/gor3a/disk-scan/internal/serve"
 )
 
 // Exit codes.
@@ -34,6 +36,8 @@ type cliEnv struct {
 	// openHist opens the history store (nil = history off). Opening also imports
 	// the desktop app's old log, so only code about to use the store calls it.
 	openHist func() *history.Store
+	// risks is the read-only git/process check run before a projects clean.
+	risks func(ctx context.Context, arts []serve.PlanArtifact) serve.Risks
 	// pick runs the interactive checklist and returns the confirmed selection.
 	pick func(c checklist) ([]rules.Item, bool, error)
 }
@@ -47,7 +51,10 @@ func newCLIEnv() *cliEnv {
 		tty:      term.IsTerminal(os.Stdin.Fd()) && term.IsTerminal(os.Stdout.Fd()),
 		now:      time.Now,
 		openHist: openHistory,
-		pick:     pickInteractive,
+		risks: func(ctx context.Context, arts []serve.PlanArtifact) serve.Risks {
+			return serve.CheckRisks(ctx, runtime.GOOS, arts)
+		},
+		pick: pickInteractive,
 	}
 }
 
@@ -259,6 +266,8 @@ func (e *cliEnv) run(args []string) int {
 		switch args[0] {
 		case "history":
 			return e.runHistoryCommand(args[1:])
+		case "projects":
+			return e.runProjects(args[1:])
 		case "toolchains":
 			return e.runToolchains(args[1:])
 		}
@@ -373,7 +382,7 @@ func (e *cliEnv) absPaths(ps []string) []string {
 }
 
 func (e *cliEnv) runRoot(args []string) int {
-	fs := e.newFlagSet("dscan", "dscan [toolchains|history] [flags]")
+	fs := e.newFlagSet("dscan", "dscan [projects|toolchains|history] [flags]")
 	var mode modeFlags
 	mode.register(fs)
 	var scope scopeFlags

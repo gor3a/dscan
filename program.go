@@ -121,6 +121,7 @@ func pickInteractive(c checklist) ([]rules.Item, bool, error) {
 	m := newProgram(c.items)
 	m.risk, m.warning = c.risk, c.warning
 	final, err := tea.NewProgram(m).Run()
+	m.stopRisk() // a signal ends the program without a key press
 	if err != nil {
 		return nil, false, err
 	}
