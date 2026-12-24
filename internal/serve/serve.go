@@ -482,10 +482,14 @@ func (s *server) startClean(tab string, ids []string, dryRun bool) {
 				freed += a.Item.Bytes
 			}
 		}
-		s.emit(Event{Event: "cleanResult", Tab: tab, Freed: freed, Trashed: trashed, Errors: errs})
+		var rec history.Clean // stays empty for a dry run, which is not recorded
 		if !dryRun {
-			s.recordClean(history.NewClean(res, "desktop", tab, time.Now()))
+			// What was really removed, so the app's result and History agree.
+			rec = history.NewClean(res, "desktop", tab, time.Now())
+			freed, trashed = rec.Freed, rec.Trashed
 		}
+		s.emit(Event{Event: "cleanResult", Tab: tab, Freed: freed, Trashed: trashed, Errors: errs})
+		s.recordClean(rec)
 	}()
 }
 

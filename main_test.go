@@ -256,6 +256,33 @@ func TestNotifyRunCleansWhileHistoryLocked(t *testing.T) {
 	}
 }
 
+// A cache that cannot be deleted must not be reported as freed, run after run.
+func TestNotifyRunCleanThatRemovesNothingIsSilent(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores permission bits")
+	}
+	home := t.TempDir()
+	npm := filepath.Join(home, ".npm")
+	mkfile(t, filepath.Join(npm, "blob"), 5<<20)
+	if err := os.Chmod(npm, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(npm, 0o755) })
+	t.Setenv("DSCAN_TRASH_DIR", t.TempDir())
+	hist := history.Open(t.TempDir())
+
+	for i := 0; i < 2; i++ {
+		f := notifyRun(true, nil, hist, home, time.Unix(50_000, 0))
+		if !f.cleaned || f.freed != 0 || len(f.biggest) != 0 || notifyMessage(f) != "" {
+			t.Fatalf("nothing was removed: %+v, message %q", f, notifyMessage(f))
+		}
+	}
+	cleans, _ := hist.Load()
+	if len(cleans) != 2 || cleans[0].Freed != 0 || cleans[0].Items[0].Left != 5<<20 {
+		t.Errorf("the attempt is recorded without a freed total: %+v", cleans)
+	}
+}
+
 func TestNotifyRunHonoursExcludes(t *testing.T) {
 	home := t.TempDir()
 	npm := filepath.Join(home, ".npm")

@@ -63,13 +63,15 @@ func newCleanupScan(items []rules.Item, source, home string, started time.Time) 
 	return history.NewScan(items, source, "cleanup", "", d.Free, d.Total, started)
 }
 
-// recordClean logs a clean that really ran. Dry runs and empty cleans are not
-// history.
+// recordClean logs a clean that really ran. Dry runs and cleans that found
+// nothing to act on are not history.
 func recordClean(hist *history.Store, res clean.Result, source string, dry bool, now time.Time) {
-	if dry || len(res.Actions) == 0 {
+	if dry || hist == nil {
 		return
 	}
-	_ = hist.RecordClean(history.NewClean(res, source, "cleanup", now))
+	if c := history.NewClean(res, source, "cleanup", now); c.Count > 0 {
+		_ = hist.RecordClean(c)
+	}
 }
 
 // runHistory implements `dscan history [--clear]`. Only a failed clear is an
@@ -248,7 +250,7 @@ type sized struct {
 type notifyFacts struct {
 	reclaimable int64   // SAFE bytes found by this scan
 	cleaned     bool    // the job ran with --clean
-	freed       int64   // bytes the auto-clean freed
+	freed       int64   // bytes the auto-clean really removed
 	biggest     []sized // SAFE items found, or (when cleaned) the items freed
 	regrown     int64   // bytes that grew back since they were last cleaned
 	regrownTop  []sized
@@ -285,12 +287,14 @@ func notifyRun(autoClean bool, excludes []string, hist *history.Store, home stri
 	safe := engine.AutoSafeSelection(items)
 	f := notifyFacts{reclaimable: sc.Reclaimable}
 	if autoClean {
-		res := clean.Run(safe, clean.Options{})
-		recordClean(hist, res, "scheduled", false, time.Now())
-		f.cleaned, f.freed = true, res.FreedBytes
-		for _, a := range res.Actions {
-			if a.Err == nil {
-				f.biggest = append(f.biggest, sized{a.Item.Label, a.Item.Bytes})
+		c := history.NewClean(clean.Run(safe, clean.Options{}), "scheduled", "cleanup", time.Now())
+		if c.Count > 0 {
+			_ = hist.RecordClean(c)
+		}
+		f.cleaned, f.freed = true, c.Freed
+		for _, it := range c.Items {
+			if n := it.Bytes - it.Left; it.Err == "" && n > 0 {
+				f.biggest = append(f.biggest, sized{it.Label, n})
 			}
 		}
 		return f

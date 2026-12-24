@@ -21,21 +21,28 @@ func TestNewCleanTotalsAndLeftovers(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(partial, "protected"), make([]byte, 300), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	stuck := filepath.Join(dir, "stuck") // its removal failed, so nothing was left "after a remove"
+	if err := os.WriteFile(stuck, make([]byte, 60), 0o644); err != nil {
+		t.Fatal(err)
+	}
 	res := clean.Result{Actions: []clean.Action{
 		{Item: rules.Item{Path: gone, Label: "gone", Bytes: 1000, Tier: rules.Safe}, Method: rules.Remove},
 		{Item: rules.Item{Path: partial, Label: "partial", Bytes: 5000, Tier: rules.Safe}, Method: rules.Remove},
 		{Item: rules.Item{Path: "/x/data", Label: "data", Bytes: 70, Tier: rules.Review}, Method: rules.Trash},
 		{Item: rules.Item{Label: "brew cleanup", Bytes: 9, Tier: rules.Safe}, Method: rules.Command},
 		{Item: rules.Item{Path: "/x/locked", Label: "locked", Bytes: 400, Tier: rules.Safe}, Method: rules.Remove, Err: errors.New("busy")},
+		{Item: rules.Item{Path: stuck, Label: "stuck", Bytes: 60, Tier: rules.Safe}, Method: rules.Remove, Err: errors.New("busy")},
+		{Item: rules.Item{Path: partial, Label: "smaller than its rest", Bytes: 100, Tier: rules.Safe}, Method: rules.Remove}, // grew since the scan
+		{Item: rules.Item{Path: gone, Label: "already gone", Bytes: 9999, Tier: rules.Safe}, Method: rules.Remove, Gone: true},
 	}}
 	c := NewClean(res, "desktop", "cleanup", time.Unix(42, 0))
 
-	if c.At != 42 || c.Source != "desktop" || c.Tab != "cleanup" || c.Count != 5 {
+	if c.At != 42 || c.Source != "desktop" || c.Tab != "cleanup" || c.Count != 7 {
 		t.Fatalf("header wrong: %+v", c)
 	}
-	// Same rule as the sidecar's cleanResult: remove + command are freed, trash
-	// is trashed, a failed item is neither.
-	if c.Freed != 1000+5000+9 || c.Trashed != 70 {
+	// Remove (less what it left behind) and command are freed, trash is trashed,
+	// a failed item is neither, and a path that was already gone is not there.
+	if c.Freed != 1000+4700+9 || c.Trashed != 70 {
 		t.Fatalf("totals wrong: freed=%d trashed=%d", c.Freed, c.Trashed)
 	}
 	by := map[string]CleanItem{}
@@ -47,6 +54,12 @@ func TestNewCleanTotalsAndLeftovers(t *testing.T) {
 	}
 	if by["partial"].Left != 300 {
 		t.Errorf("partial remove should record what was left behind, got %d", by["partial"].Left)
+	}
+	if by["stuck"].Left != 0 || by["data"].Left != 0 {
+		t.Errorf("only a successful remove measures what is left: %+v %+v", by["stuck"], by["data"])
+	}
+	if _, ok := by["already gone"]; ok {
+		t.Error("a path that was already gone must not be recorded")
 	}
 	if by["data"].Method != "trash" || by["data"].Tier != "REVIEW" {
 		t.Errorf("data: %+v", by["data"])
@@ -73,6 +86,9 @@ func TestNewScanKeepsOnlyRegenerableItems(t *testing.T) {
 	}
 	if sc.Reclaimable != 1000 || sc.Count != 2 || len(sc.Items) != 2 {
 		t.Fatalf("only SAFE path items count: %+v", sc)
+	}
+	if want := (ScanItem{Path: "/h/.npm", Label: "npm cache", Bytes: 400}); sc.Items[0] != want {
+		t.Errorf("item mapping: got %+v, want %+v", sc.Items[0], want)
 	}
 	for _, it := range sc.Items {
 		if it.Path == "/h/Movies" || it.Path == "/h/.ssh" || it.Path == "" {

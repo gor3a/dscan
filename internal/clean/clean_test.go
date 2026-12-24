@@ -154,3 +154,33 @@ func TestTrashCollisionKeepsBoth(t *testing.T) {
 		t.Errorf("collision should keep both items, got %d entries in trash", len(entries))
 	}
 }
+
+// The app keeps scan rows while the scheduled job may already have cleaned them.
+func TestRemovingAMissingPathFreesNothing(t *testing.T) {
+	dir := t.TempDir()
+	gone, there := filepath.Join(dir, "gone"), filepath.Join(dir, "there")
+	if err := os.MkdirAll(there, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	items := []rules.Item{
+		{Path: gone, Tier: rules.Safe, Bytes: 5 << 30},
+		{Path: there, Tier: rules.Safe, Bytes: 7},
+		{Label: "no path", Tier: rules.Safe, Bytes: 3},
+		{Label: "tool", Tier: rules.Safe, Method: rules.Command, Bytes: 11}, // no argv: runs nothing
+	}
+	r := Run(items, Options{})
+	if len(r.Actions) != 4 || r.FreedBytes != 7+11 {
+		t.Fatalf("only what was there counts: %+v", r)
+	}
+	for i, want := range []bool{true, false, false, false} {
+		if r.Actions[i].Gone != want {
+			t.Errorf("action %d: Gone = %v, want %v", i, r.Actions[i].Gone, want)
+		}
+	}
+	if r.Actions[0].Err != nil {
+		t.Errorf("a missing path is still not an error: %v", r.Actions[0].Err)
+	}
+	if dry := Run(items[:1], Options{DryRun: true}); dry.Actions[0].Gone {
+		t.Error("a dry run plans, it does not look at the disk")
+	}
+}

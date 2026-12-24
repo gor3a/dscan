@@ -415,3 +415,57 @@ func TestServeEmptyProjectsRootStillWritesASnapshot(t *testing.T) {
 		t.Fatalf("a readable root with no artifacts is a real measurement, got %+v", scans)
 	}
 }
+
+func TestServeCleaningTheSameRowTwiceCountsOnce(t *testing.T) {
+	root := t.TempDir()
+	nm := filepath.Join(root, "proj", "node_modules")
+	mkfile(t, filepath.Join(nm, "x", "f"), 4096)
+	s, hist := histSession(t, "linux", root)
+	s.send(`{"cmd":"scan","kind":"projects","root":"` + root + `"}`)
+	s.waitCount("scanDone", 1)
+	for n := 1; n <= 2; n++ {
+		s.send(`{"cmd":"clean","tab":"projects","ids":["` + nm + `"]}`)
+		s.waitCount("cleanResult", n)
+	}
+	evs := s.finish()
+	if last := evs[lastIndex(evs, "cleanResult")]; last.Freed != 0 || len(last.Errors) != 0 {
+		t.Errorf("the second clean freed nothing: %+v", last)
+	}
+	if cleans, _ := hist.Load(); len(cleans) != 1 || cleans[0].Freed != 4096 {
+		t.Errorf("want one record, got %+v", cleans)
+	}
+}
+
+func TestServePartialCleanReportsWhatWasFreed(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores permission bits")
+	}
+	root := t.TempDir()
+	nm := filepath.Join(root, "proj", "node_modules")
+	mkfile(t, filepath.Join(nm, "free", "f"), 4096)
+	locked := filepath.Join(nm, "locked")
+	mkfile(t, filepath.Join(locked, "f"), 1000)
+	if err := os.Chmod(locked, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+	s, hist := histSession(t, "linux", root)
+	s.send(`{"cmd":"scan","kind":"projects","root":"` + root + `"}`)
+	s.waitCount("scanDone", 1)
+	s.send(`{"cmd":"clean","tab":"projects","dryRun":true,"ids":["` + nm + `"]}`)
+	s.waitCount("cleanResult", 1)
+	s.send(`{"cmd":"clean","tab":"projects","ids":["` + nm + `"]}`)
+	s.waitCount("cleanResult", 2)
+	var freed []int64
+	for _, e := range s.finish() {
+		if e.Event == "cleanResult" {
+			freed = append(freed, e.Freed)
+		}
+	}
+	if freed[0] != 5096 || freed[1] != 4096 {
+		t.Errorf("want the plan then what was really freed, got %v", freed)
+	}
+	if cleans, _ := hist.Load(); len(cleans) != 1 || cleans[0].Freed != 4096 || cleans[0].Items[0].Left != 1000 {
+		t.Errorf("History must agree with cleanResult: %+v", cleans)
+	}
+}

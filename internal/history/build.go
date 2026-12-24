@@ -9,15 +9,18 @@ import (
 	"github.com/gor3a/disk-scan/internal/scan"
 )
 
-// NewClean turns a finished (non-dry-run) clean into a record. Totals follow
-// the rule the sidecar reports: a successful trash counts as trashed, a
-// successful remove or tool command as freed, a failed item as neither. For
+// NewClean turns a finished (non-dry-run) clean into a record. A successful
+// trash counts as trashed, a successful remove or tool command as freed, a
+// failed item as neither, and a path that was already gone is left out. For
 // every removed path it also measures what is still there: removal is
-// best-effort and can leave OS-protected children, and that residue must not
-// later be reported as regrowth.
+// best-effort and can leave OS-protected children, and that residue is neither
+// freed now nor regrowth later.
 func NewClean(res clean.Result, source, tab string, at time.Time) Clean {
-	c := Clean{At: at.Unix(), Source: source, Tab: tab, Count: len(res.Actions)}
+	c := Clean{At: at.Unix(), Source: source, Tab: tab}
 	for _, a := range res.Actions {
+		if a.Gone {
+			continue
+		}
 		it := CleanItem{
 			Path: a.Item.Path, Label: a.Item.Label, Bytes: a.Item.Bytes,
 			Tier: a.Item.Tier.String(), Method: methodName(a.Method),
@@ -28,13 +31,14 @@ func NewClean(res clean.Result, source, tab string, at time.Time) Clean {
 		case a.Method == rules.Trash:
 			c.Trashed += a.Item.Bytes
 		default:
-			c.Freed += a.Item.Bytes
 			if a.Method == rules.Remove {
 				it.Left, _ = scan.DirSize(a.Item.Path)
 			}
+			c.Freed += max(0, it.Bytes-it.Left)
 		}
 		c.Items = append(c.Items, it)
 	}
+	c.Count = len(c.Items)
 	return c
 }
 
