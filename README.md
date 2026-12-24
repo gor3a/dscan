@@ -109,10 +109,13 @@ A flag that takes a value does not accept a following argument that starts with
 Folders you excluded in the desktop app are honoured here too: dscan reads the
 app's `settings.json` when it exists. Use `--settings <path>` to point at a
 specific file (do this in cron jobs, which may not see the same environment),
-or `--no-settings` to ignore it. `--yes` refuses to clean if that file or its
-list of excluded folders cannot be read. An `--exclude` path that does not exist
-is an error with `--yes` and a warning otherwise. Excluded folders are
-recognised through symlinks and, on case-insensitive disks, in any letter case.
+or `--no-settings` to ignore it.
+
+`--yes` refuses to clean if that file or its list of excluded folders cannot be
+read. An `--exclude` path that does not exist is an error with `--yes` and a
+warning otherwise. Excluded folders are recognised through symlinks and, on
+case-insensitive disks, in any letter case.
+
 They do not bind rows that run a tool command instead of deleting a path (such
 as `brew cleanup -s` or removing an iOS simulator runtime); `--yes` never runs
 those. Without `--yes`, settings that cannot be read only produce a warning, and
@@ -121,6 +124,10 @@ past scans recorded, so its grown-back list can include a folder you excluded
 afterwards.
 
 ### Projects
+
+**`dscan projects FOLDER --yes` deletes build artifacts permanently; they do not
+go to the Trash. Run it with `--dry-run --yes` first.** The checklist deletes
+permanently too, and applies none of the `--yes` checks below.
 
 ```
 dscan projects ~/work
@@ -143,14 +150,15 @@ project's artifacts. The project is the nearest folder with `.git`, else the
 nearest one with a manifest such as `package.json`, else the folder holding the
 artifact; the search goes no higher than the folder you name, so naming a
 subfolder of a repository does not look at edits elsewhere in that repository.
+
 Packages that each have a manifest, with no `.git` among them or above them up to
 that folder, are separate projects: an edit in one does not keep its sibling.
 `.DS_Store`, `Thumbs.db` and `desktop.ini` do not count in this search, and it
-does not look inside `.git`, so commits alone may not count.
+does not look inside `.git`, so commits alone may not count. Deleting or renaming
+a file does not count as a change in this search.
 
-**`dscan projects FOLDER --yes` deletes build artifacts permanently; they do not
-go to the Trash. Run it with `--dry-run --yes` first.** That lists each artifact
-it would delete. It refuses to run when:
+`--dry-run --yes` lists each artifact it would delete. `--yes` refuses to run
+when:
 
 - no folder is named;
 - the folder is your home folder or another user's, or contains one;
@@ -181,7 +189,8 @@ The checklist applies none of these checks, only your excluded folders: what you
 select there, including folders with git-tracked files or a repository inside, is
 deleted permanently. Its confirm screen warns about uncommitted git changes or a
 git status that could not be checked, programs using the files, a process check
-that could not run or finish, and excluded folders that are unknown.
+that could not run or finish, and excluded folders that are unknown. Without a
+usable `git` it shows no git warning at all.
 
 The process check uses `lsof`. If it is missing, fails or times out, `--yes`
 still cleans and says so. On a system without `lsof` installed (some minimal
@@ -263,9 +272,9 @@ applies to `dscan --yes`, the other scan commands and the checklist:
 - An item nothing could be removed from is an error, `<path>: still there after
   the delete (permission denied, in use or recreated)`.
 
-Either error ends the run with status 1. `dscan --yes` does so only when
-something was left behind: a leftover file, or anything still inside the folder,
-even an empty subfolder.
+Either error ends the run with status 1. It is reported only when something was
+left behind: a leftover file, or anything still inside the folder, even an empty
+subfolder.
 
 Exit codes:
 
@@ -309,7 +318,8 @@ go build -o ~/.local/bin/dscan .   # ensure ~/.local/bin is on your PATH
   `brew cleanup -s` (SAFE).
 - In the app and the checklist, a confirm screen summarizes what will be cleaned
   before anything is touched (`--yes` has none). For projects it also warns about
-  uncommitted git changes and running programs that are using the files.
+  uncommitted git changes and running programs that are using the files (without
+  a usable `git` it shows no git warning at all).
   `--dry-run` performs no deletion at all.
 - dscan keeps a local log of its cleans and scans (names, paths, sizes and
   results, never file contents) in its config directory:

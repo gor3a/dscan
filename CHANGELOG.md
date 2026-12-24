@@ -14,8 +14,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   in-use one (the nvm `default` alias, simulator runtimes that still have
   devices, the newest per JetBrains product, AVD-referenced system images), and
   offers the rest as reclaimable — filesystem toolchains move to the Trash, iOS
-  runtimes are removed via `simctl runtime delete`. Nothing is pre-selected; you
-  opt in per version.
+  runtimes are removed via `simctl runtime delete`, followed by `simctl delete
+  unavailable`, which deletes every unavailable simulator device and its data.
+  Nothing is pre-selected; you opt in per version.
 - **Projects tab grouping and selection.** Artifacts are grouped by project into
   expandable cards, with search, Select all / none / stale (visible cards only),
   and a By project / By kind toggle. The view and sort order are persisted.
