@@ -152,6 +152,16 @@ func (s *server) recordClean(c history.Clean) {
 	s.updateHistory(func(h *history.Store) { _ = h.RecordClean(c) })
 }
 
+// recordScan stores the snapshot of a completed scan and pushes the refreshed
+// summary. Callers invoke it after emitting scanDone, and never for a
+// cancelled scan (its item list is partial).
+func (s *server) recordScan(sc history.Scan) {
+	if s.opts.hist == nil {
+		return
+	}
+	s.updateHistory(func(h *history.Store) { _ = h.RecordScan(sc) })
+}
+
 // beginScan supersedes any in-flight scan for tab, clears that tab's scanned
 // ids from byID, and returns a fresh cancel channel registered for the tab.
 // Scans for different tabs run concurrently and never cancel each other.
@@ -304,7 +314,9 @@ func (s *server) runScanToolchains(tab string, cancel <-chan struct{}) {
 }
 
 func (s *server) runScan(tab string, system bool, cancel <-chan struct{}, excludes []string) {
-	if d, err := engine.DiskUsage(s.home); err == nil {
+	started := time.Now() // stamps the snapshot: a clean made while the scan runs must count as newer
+	d, derr := engine.DiskUsage(s.home)
+	if derr == nil {
 		s.emit(Event{Event: "disk", Tab: tab, Disk: &diskInfo{Used: d.Used, Free: d.Free, Total: d.Total}})
 	}
 
@@ -334,6 +346,9 @@ func (s *server) runScan(tab string, system bool, cancel <-chan struct{}, exclud
 		}
 	}
 	s.emit(Event{Event: "scanDone", Tab: tab, Reclaimable: total})
+	if !canceledCh(cancel) {
+		s.recordScan(history.NewScan(items, "desktop", "cleanup", "", d.Free, d.Total, started))
+	}
 }
 
 // inScope reports whether id may be acted on by a command for tab. Every tab

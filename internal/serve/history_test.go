@@ -1,11 +1,17 @@
 package serve
 
 import (
+	"bytes"
+	"encoding/json"
+	"io"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/gor3a/disk-scan/internal/history"
+	"github.com/gor3a/disk-scan/internal/rules"
 )
 
 // histSession is a session whose server records into a temp history store.
@@ -171,5 +177,113 @@ func TestServeHistoryClear(t *testing.T) {
 	}
 	if cleans, _ := hist.Load(); len(cleans) != 0 {
 		t.Fatalf("store should be empty, got %+v", cleans)
+	}
+}
+
+func TestServeScanWritesASnapshot(t *testing.T) {
+	home := t.TempDir()
+	mkfile(t, filepath.Join(home, ".npm", "blob"), 4096)   // SAFE catalog entry
+	mkfile(t, filepath.Join(home, ".ssh", "id_rsa"), 2048) // KEEP
+	mkfile(t, filepath.Join(home, "Stuff", "f"), 8192)     // REVIEW (heuristic)
+	s, hist := histSession(t, "linux", home)
+	s.send(`{"cmd":"scan"}`)
+	s.waitCount("history", 1)
+	evs := s.finish()
+
+	if done, h := lastIndex(evs, "scanDone"), lastIndex(evs, "history"); h < done {
+		t.Fatalf("the history event must come after scanDone (scanDone=%d history=%d)", done, h)
+	}
+	_, scans := hist.Load()
+	if len(scans) != 1 {
+		t.Fatalf("want one snapshot, got %+v", scans)
+	}
+	sc := scans[0]
+	if sc.Kind != "cleanup" || sc.Source != "desktop" || sc.Total <= 0 {
+		t.Fatalf("snapshot header wrong: %+v", sc)
+	}
+	if sc.Reclaimable != evs[lastIndex(evs, "scanDone")].Reclaimable || sc.Count != 1 {
+		t.Fatalf("snapshot should hold exactly the SAFE reclaimable set: %+v", sc)
+	}
+	if len(sc.Items) != 1 || sc.Items[0].Path != filepath.Join(home, ".npm") {
+		t.Fatalf("only the regenerable item belongs in the snapshot: %+v", sc.Items)
+	}
+}
+
+func TestServeRegrowthAfterCleanAndRescan(t *testing.T) {
+	home := t.TempDir()
+	npm := filepath.Join(home, ".npm")
+	mkfile(t, filepath.Join(npm, "blob"), 2<<20)
+	s, hist := histSession(t, "linux", home)
+	// A clean in the past, then the cache is there again when we scan.
+	_ = hist.RecordClean(history.Clean{At: 1000, Source: "desktop", Tab: "cleanup", Freed: 5 << 20, Count: 1,
+		Items: []history.CleanItem{{Path: npm, Label: "npm cache", Bytes: 5 << 20, Method: "remove"}}})
+	s.send(`{"cmd":"scan"}`)
+	s.waitCount("history", 1)
+	evs := s.finish()
+	rg := evs[lastIndex(evs, "history")].History.Regrowth
+	if rg.Bytes != 2<<20 || len(rg.Items) != 1 || rg.Items[0].Path != npm || rg.Items[0].CleanedBytes != 5<<20 {
+		t.Fatalf("the rescan should report the cache as grown back: %+v", rg)
+	}
+}
+
+func TestServeCancelledScanWritesNoSnapshot(t *testing.T) {
+	hist := history.Open(t.TempDir())
+	s := &server{opts: serveOpts{hist: hist}, home: t.TempDir(), goos: "linux",
+		enc: json.NewEncoder(io.Discard), byID: map[string]rules.Item{},
+		tabIDs: map[string]map[string]struct{}{}, cancels: map[string]chan struct{}{}, rootOf: map[string]string{}}
+	cancel := make(chan struct{})
+	close(cancel) // cancelled before it starts: deterministic
+	s.runScan("cleanup", false, cancel, nil)
+	if _, scans := hist.Load(); len(scans) != 0 {
+		t.Fatalf("a cancelled scan has a partial list and must not be recorded, got %+v", scans)
+	}
+}
+
+// onItemWriter runs fn when the first item event is written, i.e. while the
+// scan is still running.
+type onItemWriter struct {
+	once sync.Once
+	fn   func()
+}
+
+func (w *onItemWriter) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte(`"event":"item"`)) {
+		w.once.Do(w.fn)
+	}
+	return len(p), nil
+}
+
+// regrowthAfterMidScanClean runs scan and records a clean of path one second
+// after it started, then lets it finish a second later. It returns what the
+// scan's snapshot reports as grown back, which must be nothing.
+func regrowthAfterMidScanClean(t *testing.T, home, path string, scan func(*server)) history.Regrown {
+	t.Helper()
+	hist := history.Open(t.TempDir())
+	t0 := time.Now().Unix()
+	w := &onItemWriter{fn: func() {
+		for time.Now().Unix() < t0+2 { // records are stamped in whole seconds
+			time.Sleep(20 * time.Millisecond)
+		}
+		_ = hist.RecordClean(history.Clean{At: t0 + 1, Source: "desktop", Tab: "cleanup", Count: 1,
+			Items: []history.CleanItem{{Path: path, Label: "p", Bytes: 2 << 20, Method: "remove"}}})
+	}}
+	s := &server{opts: serveOpts{hist: hist}, home: home, goos: "linux",
+		enc: json.NewEncoder(w), byID: map[string]rules.Item{},
+		tabIDs: map[string]map[string]struct{}{}, cancels: map[string]chan struct{}{}, rootOf: map[string]string{}}
+	scan(s)
+	cleans, scans := hist.Load()
+	if len(cleans) != 1 || len(scans) != 1 {
+		t.Fatalf("want one clean and one snapshot, got %d and %d", len(cleans), len(scans))
+	}
+	return history.Regrowth(cleans, scans)
+}
+
+func TestServeCleanDuringScanIsNotRegrowth(t *testing.T) {
+	home := t.TempDir()
+	npm := filepath.Join(home, ".npm")
+	mkfile(t, filepath.Join(npm, "blob"), 2<<20)
+	rg := regrowthAfterMidScanClean(t, home, npm, func(s *server) { s.runScan("cleanup", false, nil, nil) })
+	if len(rg.Items) != 0 {
+		t.Fatalf("an item cleaned while the scan ran has not grown back: %+v", rg)
 	}
 }
