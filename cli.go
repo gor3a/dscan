@@ -217,9 +217,10 @@ func (e *cliEnv) sudoExcludes() ([]string, error) {
 	return savedExcludes(desktopSettingsPaths(runtime.GOOS, home, ""))
 }
 
-// excludesUnder returns excludes plus their spelling as seen from dir. The scan
-// compares path strings, so an exclude saved as ~/work/x must also be known as
-// ~/link/x when the scanned dir is a symlink to ~/work.
+// excludesUnder returns excludes plus their spelling as seen from dir: an exclude
+// saved as ~/work/x is also known as ~/link/x when the scanned dir is a symlink
+// to ~/work. The scan recognises folders by identity as well; this covers the
+// ones it cannot look up.
 func excludesUnder(dir string, excludes []string) []string {
 	out := append([]string(nil), excludes...)
 	for _, x := range excludes {
@@ -254,11 +255,11 @@ func relTo(dir, p string) (string, bool) {
 	}
 }
 
-// protect applies the excludes to scanned items by identity. The scan compares
-// path strings, which misses an exclude spelled through a symlink or in another
-// letter case below the scanned folder. Every command's items go through it
-// before they are listed or cleaned: an item inside an excluded folder is
-// dropped, and one that holds an excluded folder is KEEP.
+// protect applies the excludes to scanned items once more, by identity. The scan
+// already does (scan.Excludes); this second, independent check stands between
+// its result and a delete. Every command's items go through it before they are
+// listed or cleaned: an item inside an excluded folder is dropped, and one that
+// holds an excluded folder is KEEP.
 func protect(items []rules.Item, excludes []string) []rules.Item {
 	out := make([]rules.Item, 0, len(items))
 next:

@@ -3,11 +3,11 @@ package main
 import (
 	"fmt"
 	"io"
-	"os"
 	"sort"
 	"strings"
 
 	"github.com/gor3a/disk-scan/internal/rules"
+	"github.com/gor3a/disk-scan/internal/scan"
 	"github.com/gor3a/disk-scan/internal/serve"
 	"github.com/gor3a/disk-scan/internal/toolchains"
 )
@@ -42,18 +42,20 @@ func (e *cliEnv) runToolchains(args []string) int {
 
 // scanToolchains lists installed toolchain versions. names (when non-empty)
 // keeps only toolchains whose name contains one of them, ignoring case. The
-// toolchain scan takes no excludes, so they are applied here: a version inside an
-// excluded folder, or containing one, is left out, as the desktop app hides those
-// rows. Every other row then goes through protect, which matches by identity: an
-// exclude spelled through a symlink or in another letter case still drops the
-// version it covers, and makes one that holds it KEEP.
+// toolchain scan takes no excludes, so they are applied here, with the matcher
+// the desktop app uses: a version inside an excluded folder, or holding one, is
+// left out.
 func (e *cliEnv) scanToolchains(names, excludes []string) scanResult {
 	var vs []toolchains.Version
+	installed, matched := false, false
+	ex := scan.NewExcludes(excludes)
 	toolchains.ScanAll(e.goos, e.home, func(v toolchains.Version) {
+		installed = true
 		if len(names) > 0 && !matchesAny(v.Toolchain, names) {
 			return
 		}
-		if excludedAsWritten(v.Path, excludes) {
+		matched = true
+		if ex.IsExcluded(v.Path) || ex.CoversExcluded(v.Path) {
 			return
 		}
 		vs = append(vs, v)
@@ -79,23 +81,16 @@ func (e *cliEnv) scanToolchains(names, excludes []string) scanResult {
 			res.reclaimable += it.Bytes
 		}
 	}
+	if installed && !matched {
+		res.text = func(w io.Writer, _ scanResult) {
+			fmt.Fprintln(w, printable("No toolchain matches --toolchain "+strings.Join(names, " or --toolchain ")+"."))
+		}
+	}
 	if len(res.rows) > 0 {
 		res.yesNote = "Toolchain versions are REVIEW items and --yes only cleans SAFE items, so nothing was cleaned.\n" +
 			"Run `dscan toolchains` in a terminal to choose the versions to remove."
 	}
 	return res
-}
-
-// excludedAsWritten reports whether path is, sits under or holds an excluded
-// folder by spelling alone. Command items have no path and never match.
-func excludedAsWritten(path string, excludes []string) bool {
-	sep := string(os.PathSeparator)
-	for _, x := range excludes {
-		if path != "" && x != "" && (path == x || strings.HasPrefix(path, x+sep) || strings.HasPrefix(x, path+sep)) {
-			return true
-		}
-	}
-	return false
 }
 
 func matchesAny(name string, needles []string) bool {
@@ -138,7 +133,11 @@ func toolchainsText(w io.Writer, s scanResult) {
 			g := groups[last]
 			fmt.Fprintln(w, printable(fmt.Sprintf("%s  keeping %d of %d · %s reclaimable", last, g.kept, g.all, humized(g.reclaim))))
 		}
-		fmt.Fprintln(w, printable(fmt.Sprintf("  %-6s %-22s %9s", r.dto.Tier, r.dto.Label, humized(r.dto.Bytes))))
+		line := fmt.Sprintf("  %-6s %-22s %9s", r.dto.Tier, r.dto.Label, humized(r.dto.Bytes))
+		if r.item.Selectable() && r.item.EffectiveMethod() == rules.Command { // iOS runtimes
+			line += "  removed with simctl, permanent"
+		}
+		fmt.Fprintln(w, printable(line))
 	}
 	fmt.Fprintf(w, "\n%s in %s · %s reclaimable\n", count(len(s.rows), "version"), count(len(groups), "toolchain"), humized(s.reclaimable))
 }

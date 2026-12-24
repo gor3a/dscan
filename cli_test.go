@@ -689,8 +689,8 @@ func linkedCargo(t *testing.T, home string) string {
 	return ext
 }
 
-// The scan compares path strings, so an exclude spelled as the real folder behind
-// a symlink must be matched by identity before anything is cleaned.
+// An exclude spelled as the real folder behind a symlink is no prefix of the
+// scanned path; it must be matched by identity before anything is cleaned.
 func TestExcludeBehindSymlinkIsNeverCleaned(t *testing.T) {
 	control := newTestCLI(t) // proves the fixture is cleaned without an exclude
 	ext := linkedCargo(t, control.home)

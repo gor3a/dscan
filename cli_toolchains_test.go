@@ -161,17 +161,15 @@ func linkedNvm(t *testing.T, home string) string {
 }
 
 // An exclude spelled as the real folder behind a symlink matches no scanned path
-// string. A version inside it is dropped; one that holds it is KEEP. Either way
-// it is neither counted nor selectable.
+// string. A version inside it, or holding it, is not listed at all.
 func TestToolchainsExcludeBehindSymlink(t *testing.T) {
 	for name, tc := range map[string]struct {
 		exclude     string // relative to the real v18.20.3
-		keep        bool   // v18.20.3 is listed as KEEP; otherwise not listed
 		reclaimable int64  // v20.5.1, unless excluded too
 	}{
-		"the version": {"", false, 200},
-		"its parent":  {"..", false, 0},
-		"inside it":   {"lib", true, 200},
+		"the version": {"", 200},
+		"its parent":  {"..", 0},
+		"inside it":   {"lib", 200},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := newTestCLI(t)
@@ -183,18 +181,8 @@ func TestToolchainsExcludeBehindSymlink(t *testing.T) {
 				t.Fatalf("code=%d stderr=%s", code, c.errOut.String())
 			}
 			doc := c.jsonOut(t)
-			listed := false
-			for _, it := range doc.Items {
-				if it.Label != "v18.20.3" {
-					continue
-				}
-				listed = true
-				if it.Tier != "KEEP" || it.Selectable {
-					t.Errorf("row = %+v", it)
-				}
-			}
-			if listed != tc.keep {
-				t.Errorf("listed = %v, want %v", listed, tc.keep)
+			if it, listed := itemByID(doc, "v18.20.3"); listed {
+				t.Errorf("listed: %+v", it)
 			}
 			if doc.Reclaimable != tc.reclaimable {
 				t.Errorf("reclaimable = %d, want %d", doc.Reclaimable, tc.reclaimable)
@@ -204,15 +192,15 @@ func TestToolchainsExcludeBehindSymlink(t *testing.T) {
 			if code := c.run(args); code != exitOK { // text listing
 				t.Fatalf("code=%d", code)
 			}
-			if out := c.out.String(); strings.Contains(out, "REVIEW v18.20.3") || strings.Contains(out, "KEEP   v18.20.3") != tc.keep {
+			if out := c.out.String(); strings.Contains(out, "v18.20.3") {
 				t.Errorf("listing:\n%s", out)
 			}
 
 			c.tty = true
 			c.pick = func(cl checklist) ([]rules.Item, bool, error) {
 				for _, it := range cl.items {
-					if strings.HasSuffix(it.Path, "v18.20.3") && it.Selectable() {
-						t.Errorf("offered to the cleaner: %+v", it)
+					if strings.HasSuffix(it.Path, "v18.20.3") {
+						t.Errorf("listed in the checklist: %+v", it)
 					}
 				}
 				return nil, false, nil
@@ -323,5 +311,73 @@ func TestToolchainsNothingFound(t *testing.T) {
 	}
 	if c.opened != 0 {
 		t.Error("nothing to store, so the history must not be opened")
+	}
+}
+
+func TestToolchainsNameThatMatchesNothing(t *testing.T) {
+	c := newTestCLI(t)
+	base := nvmTree(t, c.home)
+	run := func(args ...string) string {
+		t.Helper()
+		c.out.Reset()
+		if code := c.run(append([]string{"toolchains"}, args...)); code != exitOK {
+			t.Fatalf("code=%d stderr=%q", code, c.errOut.String())
+		}
+		return c.out.String()
+	}
+	if got := run("--toolchain", "zzz"); got != "No toolchain matches --toolchain zzz.\n" {
+		t.Errorf("one name: %q", got)
+	}
+	if got := run("--toolchain", "zzz", "--toolchain", "y\x1by"); got != "No toolchain matches --toolchain zzz or --toolchain y?y.\n" {
+		t.Errorf("two names: %q", got)
+	}
+	// The name matches, but every version is excluded.
+	if got := run("--toolchain", "nvm", "--exclude", base); got != "No toolchains found.\n" {
+		t.Errorf("excluded: %q", got)
+	}
+	empty := newTestCLI(t)
+	if code := empty.run([]string{"toolchains", "--toolchain", "zzz"}); code != exitOK || empty.out.String() != "No toolchains found.\n" {
+		t.Errorf("none installed: code=%d %q", code, empty.out.String())
+	}
+}
+
+// toolchainRow is the row scanToolchains makes for v.
+func toolchainRow(v toolchains.Version) row {
+	it, dto := serve.ToolchainItem(v)
+	return row{item: it, dto: dto, label: v.Toolchain + " " + v.Version}
+}
+
+func TestToolchainsTextMarksPermanentRows(t *testing.T) {
+	ios := toolchains.Version{Toolchain: "iOS Simulator", Version: "17.0", Bytes: 1024, Method: rules.Command, Command: []string{"false"}}
+	kept, node := ios, toolchains.Version{Toolchain: "nvm (Node)", Version: "v1", Path: "/x/v1", Bytes: 1024, Method: rules.Trash}
+	kept.Version, kept.InUse = "18.0", true
+	var out strings.Builder
+	toolchainsText(&out, scanResult{rows: []row{toolchainRow(kept), toolchainRow(ios), toolchainRow(node)}})
+	const suffix = "1.0KB  removed with simctl, permanent"
+	for _, line := range strings.Split(out.String(), "\n") {
+		if want := strings.Contains(line, "REVIEW 17.0"); strings.HasSuffix(line, suffix) != want {
+			t.Errorf("line = %q", line)
+		}
+	}
+	if !strings.Contains(out.String(), suffix) {
+		t.Errorf("listing:\n%s", out.String())
+	}
+}
+
+// A runtime is removed by a tool command: --yes must not run it.
+func TestToolchainsYesNeverRunsACommandRow(t *testing.T) {
+	c := newTestCLI(t)
+	sentinel := filepath.Join(t.TempDir(), "ran")
+	r := toolchainRow(toolchains.Version{Toolchain: "iOS Simulator", Version: "17.0", Bytes: 5, Method: rules.Command, Command: []string{"touch", sentinel}})
+	if r.item.EffectiveMethod() != rules.Command || !r.item.Selectable() {
+		t.Fatalf("fixture: %+v", r.item)
+	}
+	ran, code := c.autoClean(scanResult{command: "toolchains", tab: "toolchains", rows: []row{r}}, modeFlags{yes: true, json: true})
+	cr := c.jsonOut(t).Clean
+	if code != exitOK || exists(sentinel) || len(ran.res.Actions) != 0 || len(cr.Cleaned) != 0 {
+		t.Errorf("code=%d ran=%v clean=%+v", code, exists(sentinel), cr)
+	}
+	if len(cr.Skipped) != 1 || cr.Skipped[0] != (skipped{ID: r.dto.ID, Reason: "review"}) {
+		t.Errorf("skipped = %+v", cr.Skipped)
 	}
 }

@@ -178,7 +178,7 @@ func parseAge(s string) (time.Duration, error) {
 // scanProjects finds build artifacts under root. kinds (when non-empty) keeps
 // only those artifact kinds; minAge (when > 0) keeps only projects whose source
 // was last touched at least that long ago, the desktop's "stale" rule: an
-// unknown time (0) is never old. The walk matches excludes as strings, so every
+// unknown time (0) is never old. The walk leaves excluded folders out; every
 // artifact also goes through protect.
 func (e *cliEnv) scanProjects(root string, excludes, kinds []string, minAge time.Duration) scanResult {
 	want := map[string]bool{}
