@@ -40,6 +40,20 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   local only (`cleans.jsonl` / `scans.jsonl` in dscan's config directory); clear
   it from the view or with `dscan history --clear`, or set `DSCAN_NO_HISTORY=1`
   in dscan's environment to record nothing (an existing log is kept).
+- **`dscan projects` and `dscan toolchains` in the terminal.** Each opens a
+  checklist in a terminal (nothing pre-selected, kept toolchain versions locked)
+  and prints a plain listing when piped. `dscan projects` takes a folder
+  (default: the current directory), `--kind` and `--older-than`; `dscan
+  toolchains` takes `--toolchain`. The projects confirm screen warns about
+  uncommitted git changes and running programs that are using the files.
+  `dscan projects FOLDER --yes` deletes build artifacts permanently; preview it
+  with `--dry-run`.
+- **`--json`.** `dscan`, `dscan projects` and `dscan toolchains` print one JSON
+  document with the scanned items, their tiers and sizes; with `--yes` it also
+  reports what was cleaned and what was skipped and why. `dscan history --json`
+  does the same for the history.
+- **`--exclude` on the command line** (repeatable), on top of the folders
+  excluded in the desktop app. Both apply to every scan command.
 
 ### Changed
 
@@ -59,6 +73,23 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - The reclaimed total in About now comes from the engine's history and includes
   terminal and scheduled cleans. The previous total is carried over on first
   launch.
+- `--yes` means the same on the new commands: SAFE items only. `dscan toolchains
+  --yes` therefore cleans nothing. `dscan projects --yes` needs a named folder,
+  refuses a home folder, and skips artifacts that are in use, tracked by git,
+  part of an installed program, without a project file, or (with `--older-than`)
+  in a recently changed project.
+- `dscan` now exits with status 1 when a clean action fails.
+- Without a terminal, `dscan` prints a listing instead of trying to open the
+  checklist.
+- The terminal checklist scrolls when the list is taller than the window,
+  shortens long names in the middle, and does not accept a clean when the window
+  is too small to show what will be deleted.
+- A flag that takes a value, such as `--settings`, no longer accepts a following
+  argument that starts with `-`; write `--settings=-name`.
+- The scan commands accept `--settings` only once.
+- Everything after `--` is read as an argument, never as a flag.
+- With `--yes`, an `--exclude` path that does not exist stops the run before
+  anything is scanned; without `--yes` it is a warning.
 
 ### Fixed
 
@@ -102,6 +133,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   re-ticking rows you had unticked, and a settings load failure is shown.
 - Scheduled scans install correctly when the path to dscan contains spaces or
   special characters.
+- In the terminal and in scheduled scans, excluded folders are now recognised
+  through symlinks and, on case-insensitive disks, in any letter case. Before,
+  `--yes` or the scheduled auto-clean could delete an excluded folder that was
+  reached by a differently spelled path.
 
 ## [0.9.0] - 2026-06-15
 

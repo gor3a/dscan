@@ -73,28 +73,146 @@ Highlights:
 
 ## Command line
 
+The same engine runs in a terminal. Three scan commands share one set of rules:
+
 ```
-dscan              # scan + interactive checklist
-dscan --system     # also scan system dirs (slow, may need permissions)
-dscan --dry-run    # preview what would be cleaned, delete nothing
-dscan --yes        # non-interactive: clean all SAFE items (caches/build), no TTY needed
-dscan --yes --dry-run   # preview the non-interactive clean
-dscan history      # space freed so far, what grew back, recent cleans
-dscan history --clear   # forget the history (touches no other files)
-dscan --version
+dscan                          # caches, build output and your largest items
+dscan projects [folder]        # build artifacts under a folder (default: the current one)
+dscan toolchains               # installed toolchain versions: kept vs reclaimable
+dscan history                  # space freed so far, what grew back, recent cleans
 ```
 
-Keys (interactive): `↑/↓` move · `space` toggle · `enter` review · `enter`/`y` confirm · `q` quit.
+In a terminal each scan command opens a checklist with nothing pre-selected.
+When input or output is piped or redirected, it prints a plain listing instead.
 
-`--yes` is for scripts/CI: it cleans only regenerable `SAFE` items and never
-touches `REVIEW`/`KEEP` data or runs tool-commands.
+Keys (checklist): `↑/↓` move · `space` toggle · `enter` review · `enter`/`y`
+confirm · `n`/`esc` back · `q` quit. The list scrolls to fit the window. A long
+name is shortened in the middle, and the one under the cursor is also shown
+below the list, up to three lines, when there is room. The confirm screen will
+not accept a clean if the window is too small to show what will be deleted.
+
+Flags for all three scans:
+
+```
+--json             print one JSON document and stop; never opens the checklist
+--yes              clean the SAFE items without asking; no terminal needed
+--dry-run          delete nothing, even with --yes; preview the clean instead
+--exclude PATH     never list or clean this folder (repeatable)
+--settings PATH    read the excluded folders from this settings.json (once)
+--no-settings      ignore the desktop app's excluded folders
+```
+
+A flag that takes a value does not accept a following argument that starts with
+`-`; write `--flag=value` for such a value.
 
 Folders you excluded in the desktop app are honoured here too: dscan reads the
 app's `settings.json` when it exists. Use `--settings <path>` to point at a
 specific file (do this in cron jobs, which may not see the same environment),
-or `--no-settings` to ignore it. `--yes` refuses to clean if that file cannot
-be read. `dscan history` is the exception: it shows what past scans recorded,
-so its grown-back list can include a folder you excluded afterwards.
+or `--no-settings` to ignore it. `--yes` refuses to clean if that file or its
+list of excluded folders cannot be read. An `--exclude` path that does not exist
+is an error with `--yes` and a warning otherwise. Excluded folders are
+recognised through symlinks and, on case-insensitive disks, in any letter case.
+They do not bind rows that run a tool command instead of deleting a path (such
+as `brew cleanup -s` or removing an iOS simulator runtime); `--yes` never runs
+those. `dscan history` shows what past scans recorded, so its grown-back list can
+include a folder you excluded afterwards.
+
+### Projects
+
+```
+dscan projects ~/work
+dscan projects ~/work --kind node_modules --older-than 30d
+dscan projects ~/work --yes --dry-run    # what --yes would delete
+```
+
+It finds folders named `node_modules`, `.next`, `.nuxt`, `.svelte-kit`,
+`.turbo`, `__pycache__` and `.gradle`; `target` beside a `Cargo.toml`; and
+`dist`, `build` and `out` beside a `package.json`. `--kind` (repeatable) keeps
+only the kinds you name.
+
+`--older-than` takes `30d`, `2w` or `36h` (`m` means minutes, and anything under
+`1h` is refused). Age is taken from the newest modification time among the items
+directly inside the folder that holds the artifact, not counting build output.
+With `--yes`, a project is also skipped if any of its source files changed
+within that time, or if that cannot be checked.
+
+**`dscan projects FOLDER --yes` deletes build artifacts permanently; they do not
+go to the Trash. Run it with `--dry-run` first.** It refuses to run when:
+
+- no folder is named;
+- the folder is your home folder or another user's, or contains one;
+- the folder is named like an artifact, or is inside `node_modules` or `.gradle`.
+
+It skips artifacts that:
+
+- are inside `~/Library`, a dot folder directly in a home folder, or a `.app`;
+- have no project file beside them (`package.json` for the JavaScript kinds,
+  a Gradle build or settings file for `.gradle`; `__pycache__` needs none);
+- contain files tracked by git or are a git repository themselves (or git cannot
+  check);
+- are in use: a running process of yours has its working directory or an open
+  file inside the artifact. A server started from the project root may not count.
+
+If the process check cannot run or times out, `--yes` still cleans and says so.
+Uncommitted changes elsewhere in the project only produce a warning, printed
+after the clean.
+
+### Toolchains
+
+```
+dscan toolchains
+dscan toolchains --toolchain nvm    # names containing "nvm", any case (repeatable)
+```
+
+The newest version of each toolchain and any version in use are kept. Older ones
+are `REVIEW`: you choose them in the checklist. Versions on disk go to the Trash;
+iOS simulator runtimes are removed with `simctl`, which cannot be undone.
+`dscan toolchains --yes` therefore cleans nothing. When it finds versions, it
+says:
+
+```
+Freed 0B across 0 items (0 skipped).
+Toolchain versions are REVIEW items and --yes only cleans SAFE items, so nothing was cleaned.
+Run `dscan toolchains` in a terminal to choose the versions to remove.
+```
+
+### Scripts and CI
+
+```
+dscan --system                  # also scan system dirs (slow, may need permissions)
+dscan --yes --dry-run           # preview the non-interactive clean
+dscan --yes --json              # clean, and report what was cleaned and skipped
+dscan history --json            # the history summary as JSON
+dscan history --clear           # forget the history (touches no other files)
+dscan --version
+```
+
+`--yes` cleans only regenerable `SAFE` items. It never touches `REVIEW` or `KEEP`
+data or runs tool commands, on any command.
+
+Every `--json` document carries `"schema": 1`. For the scans, `items` have the
+same shape the desktop app uses, and `--yes` adds a `clean` object. Each entry in
+`clean.skipped` has one of these reasons:
+
+| reason | meaning |
+| --- | --- |
+| `review` | needs your decision |
+| `keep` | protected |
+| `command` | would run a tool command |
+| `in-use` | a running process is using the artifact |
+| `tracked` | git tracks files in it, it is a repository, or git could not check |
+| `not-a-project` | part of an installed program, or no project file beside it |
+| `recent` | the project changed within `--older-than`, or that could not be checked |
+
+Exit codes:
+
+- `0`: success, including nothing to clean.
+- `1`: a clean action failed; the checklist could not start; the history could
+  not be cleared; a folder could not be read or resolved; or `--yes` was refused
+  because the excluded folders or your home folder are unknown, or an
+  `--exclude` path does not exist.
+- `2`: bad flags or arguments, including a folder that `--yes` refuses. Nothing
+  was scanned or cleaned.
 
 ## Install the CLI
 
@@ -120,8 +238,10 @@ go build -o ~/.local/bin/dscan .   # ensure ~/.local/bin is on your PATH
   - Trashing never overwrites an existing trashed item and works across
     filesystems (copy + remove fallback).
 - KEEP (browser/messaging/SSH) → shown but never selectable.
-- A confirm screen summarizes deletes vs trash vs tool-cleanups before anything
-  is touched; `--dry-run` performs no deletion at all.
+- In the app and the checklist, a confirm screen summarizes what will be cleaned
+  before anything is touched (`--yes` has none). For projects it also warns about
+  uncommitted git changes and running programs that are using the files.
+  `--dry-run` performs no deletion at all.
 - dscan keeps a local log of its cleans and scans (names, paths, sizes and
   results, never file contents) in its config directory:
   `~/Library/Application Support/dscan` on macOS, `~/.config/dscan` (or
