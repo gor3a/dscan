@@ -45,10 +45,11 @@ const notifyThreshold = 500 << 20 // 500 MiB — below this, don't nag
 func isNotifyMode(args []string) bool { return len(args) > 1 && args[1] == "notify" }
 
 // loadExcludes reads the desktop app's settings.json and returns its excludes
-// list, cleaned. A missing file means no excludes. An unreadable or malformed
-// file, an excludes value that is not an array of strings, or an entry that
-// cannot protect anything as written (not absolute, or the filesystem root,
-// which matches nothing below it) is an error.
+// list, cleaned. A missing file, an object without the key or an empty list
+// means no excludes. An unreadable or malformed file, a file that is not an
+// object, an excludes value that is not an array of strings (null included), or
+// an entry that cannot protect anything as written (null, not absolute, or the
+// filesystem root, which matches nothing below it) is an error.
 func loadExcludes(path string) ([]string, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -57,14 +58,32 @@ func loadExcludes(path string) ([]string, error) {
 	if err != nil {
 		return nil, err // already names the path
 	}
-	var s struct {
-		Excludes []string `json:"excludes"`
+	// Pointers and the raw value tell null apart from absent: decoding straight
+	// into a []string would read every null as "nothing excluded".
+	var s *struct {
+		Excludes json.RawMessage `json:"excludes"`
 	}
 	if err := json.Unmarshal(data, &s); err != nil {
 		return nil, fmt.Errorf("%s: %w", path, err)
 	}
+	if s == nil {
+		return nil, fmt.Errorf("%s: not a JSON object", path)
+	}
+	var entries []*string
+	if s.Excludes != nil { // the key is present, possibly as null
+		if err := json.Unmarshal(s.Excludes, &entries); err != nil {
+			return nil, fmt.Errorf("%s: %w", path, err)
+		}
+		if entries == nil {
+			return nil, fmt.Errorf(`%s: "excludes" must be a list`, path)
+		}
+	}
 	var out []string
-	for _, e := range s.Excludes {
+	for _, entry := range entries {
+		if entry == nil {
+			return nil, fmt.Errorf("%s: null excluded folder", path)
+		}
+		e := *entry
 		if e == "" {
 			continue
 		}

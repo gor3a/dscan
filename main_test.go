@@ -191,6 +191,11 @@ func TestLoadExcludes(t *testing.T) {
 		{"excludes not an array", writeSettings(t, `{"excludes":"/a"}`), nil, true},
 		{"excludes element not a string", writeSettings(t, `{"excludes":["/a",3]}`), nil, true},
 		{"directory instead of file", t.TempDir(), nil, true},
+		{"empty list", writeSettings(t, `{"excludes":[]}`), nil, false},
+		{"null file", writeSettings(t, `null`), nil, true},
+		{"null excludes", writeSettings(t, `{"excludes":null}`), nil, true},
+		{"only a null entry", writeSettings(t, `{"excludes":[null]}`), nil, true},
+		{"null entry among others", writeSettings(t, `{"excludes":["/a",null]}`), nil, true},
 		{"cleaned and empty skipped", writeSettings(t, `{"excludes":["/a/b/","","/c//d/../e"]}`), []string{"/a/b", "/c/e"}, false},
 		{"tilde", writeSettings(t, `{"excludes":["~/x"]}`), nil, true},
 		{"relative", writeSettings(t, `{"excludes":["x/y"]}`), nil, true},
@@ -242,6 +247,9 @@ func TestRunNotifyHonoursSettings(t *testing.T) {
 		}},
 		{"unreadable settings", func(string) string { return writeSettings(t, `{"excludes":`) }},
 		{"missing settings path", func(home string) string { return filepath.Join(home, "gone.json") }},
+		{"null file", func(string) string { return writeSettings(t, `null`) }},
+		{"null excludes", func(string) string { return writeSettings(t, `{"excludes":null}`) }},
+		{"null entry", func(string) string { return writeSettings(t, `{"excludes":[null]}`) }},
 		{"dangling settings symlink", func(home string) string {
 			p := filepath.Join(home, "settings.json")
 			if err := os.Symlink(filepath.Join(home, "gone.json"), p); err != nil {
@@ -358,6 +366,10 @@ func TestRunYes(t *testing.T) {
 		}, false, false},
 		{"malformed default file", func(t *testing.T, home string) (string, bool, bool) {
 			writeDesktopSettings(t, home, bad)
+			return "", false, false
+		}, true, false},
+		{"null excludes in default file", func(t *testing.T, home string) (string, bool, bool) {
+			writeDesktopSettings(t, home, `{"excludes":null}`)
 			return "", false, false
 		}, true, false},
 		{"unreadable default file", func(t *testing.T, home string) (string, bool, bool) {
