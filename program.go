@@ -48,19 +48,23 @@ const (
 	keepBlank
 	keepSelected
 	keepTitle
+	keepDetail  // the cursor row's label in full; all of it or nothing
 	keepWarning // a safety message: outranks everything but the rows
 	keepRow
 )
 
-// Confirm view blocks by how long they survive on a short terminal: the lowest
-// level goes first, a level at a time. Required blocks are never dropped.
+// How far the confirm screen is condensed, tried in this order until it fits.
+// What is deleted, how, and the warnings are never left out.
 const (
-	confirmNewline = iota
-	confirmBlank
-	confirmDetail // the split by method
-	confirmPrompt
-	confirmRequired // what is deleted, and the warnings
+	confirmFull         = iota
+	confirmNoNewline    // without the trailing newline
+	confirmNoBlanks     // and without blank lines
+	confirmOneLineSplit // and with the split by method on one line
+	confirmNoPrompt     // and without the key prompt
 )
+
+// detailLines is the most lines the cursor row's full label may take.
+const detailLines = 3
 
 const tooSmall = "terminal too small to confirm, enlarge the window"
 
@@ -77,8 +81,12 @@ type programModel struct {
 
 	// risk, when set, is run for the selection each time the confirm screen
 	// opens; it returns warning lines to show there. It runs off the UI
-	// goroutine and the screen cannot be confirmed until it has answered. ctx
-	// is cancelled when the screen is left, and the answer is then discarded.
+	// goroutine and the screen cannot be confirmed until it has answered.
+	//
+	// Contract: nil or empty means everything was checked and is clean. A
+	// check that could not run or timed out must return a line saying so. It
+	// must honour ctx, which is cancelled when the screen is left; the answer
+	// is then discarded.
 	risk       func(ctx context.Context, sel []rules.Item) []string
 	riskSeq    int // identifies the check in flight; other results are dropped
 	riskCancel context.CancelFunc
@@ -162,6 +170,7 @@ func (m *programModel) key(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.model.Toggle(m.cursor)
 	case "enter":
 		m.stage = stageConfirm // gate: confirm before cleaning
+		m.riskSeq++            // a result still queued from before is stale
 		m.riskLines = nil
 		if sel := m.model.Selected(); m.risk != nil && len(sel) > 0 {
 			m.scroll()
@@ -174,7 +183,6 @@ func (m *programModel) key(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 
 // startRisk returns the command that checks sel.
 func (m *programModel) startRisk(sel []rules.Item) tea.Cmd {
-	m.riskSeq++
 	m.checking = true
 	ctx, cancel := context.WithCancel(context.Background())
 	m.riskCancel = cancel
@@ -210,10 +218,49 @@ func (m *programModel) visible() int {
 	if m.warning != "" {
 		rows -= 2 // the footer: a blank line and the warning
 	}
+	// Room for the longest detail, so the list does not change height as the
+	// cursor moves.
+	var detail int
+	for i := range m.model.Items() {
+		detail = max(detail, len(m.detail(i)))
+	}
+	rows -= detail
 	if rows < n {
 		n = max(rows, 1)
 	}
 	return n
+}
+
+// labelColumn is the width of the label column in the list.
+func (m *programModel) labelColumn() int {
+	if m.width > 0 {
+		return min(m.labelWidth, m.width-rowFixed)
+	}
+	return min(m.labelWidth, unsizedLabel) // longer labels overflow
+}
+
+// detail is item i's label in full, wrapped and indented, for when its row
+// shows it shortened; otherwise nil.
+func (m *programModel) detail(i int) []string {
+	items := m.model.Items()
+	if i < 0 || i >= len(items) || m.width <= 0 || m.narrow() {
+		return nil
+	}
+	label := printable(items[i].Label)
+	if ansi.StringWidth(label) <= m.labelColumn() {
+		return nil
+	}
+	const indent = "  "
+	room := m.width - len(indent)
+	lines := strings.Split(ansi.Hardwrap(label, room, true), "\n")
+	if len(lines) > detailLines {
+		lines = lines[:detailLines]
+		lines[detailLines-1] = ansi.Truncate(lines[detailLines-1], room-1, "") + "…"
+	}
+	for j := range lines {
+		lines[j] = indent + lines[j]
+	}
+	return lines
 }
 
 // scroll moves the window so the cursor row is on screen.
@@ -248,10 +295,7 @@ func (m *programModel) listView() string {
 		{"SELECTED: " + humized(m.model.SelectedBytes()), keepSelected},
 		{"", keepBlank},
 	}
-	labelWidth := min(m.labelWidth, unsizedLabel) // longer labels overflow
-	if m.width > 0 {
-		labelWidth = min(m.labelWidth, m.width-rowFixed)
-	}
+	labelWidth := m.labelColumn()
 	items := m.model.Items()
 	first, end := m.offset, min(m.offset+m.visible(), len(items))
 	if m.narrow() {
@@ -285,6 +329,9 @@ func (m *programModel) listView() string {
 	if !m.narrow() && end-first < len(items) {
 		lines = append(lines, viewLine{fmt.Sprintf("%d-%d of %d", m.offset+1, end, len(items)), keepPosition})
 	}
+	for _, l := range m.detail(m.cursor) {
+		lines = append(lines, viewLine{l, keepDetail})
+	}
 	if m.warning != "" {
 		lines = append(lines, viewLine{"", keepWarningGap}, viewLine{m.warning, keepWarning})
 	}
@@ -293,6 +340,10 @@ func (m *programModel) listView() string {
 	// Bubble Tea drops the top lines of a view taller than the terminal, so
 	// drop the optional ones here instead.
 	for drop := keepNewline; m.height > 0 && drop < keepRow; drop++ {
+		if drop == keepDetail && len(lines) > m.height {
+			// Part of a path would mislead, so it goes as a whole.
+			lines = slices.DeleteFunc(lines, func(l viewLine) bool { return l.keep == keepDetail })
+		}
 		for i := len(lines) - 1; i >= 0 && len(lines) > m.height; i-- {
 			if lines[i].keep == drop {
 				lines = append(lines[:i], lines[i+1:]...)
@@ -341,33 +392,47 @@ func printable(s string) string {
 }
 
 // confirmView summarizes what will happen before any deletion, fitted to the
-// terminal. ok is false when the terminal cannot show what will be deleted and
-// that there are warnings; the screen must not be confirmed then.
+// terminal. ok is false when the terminal cannot show what will be deleted,
+// how, and every warning or at least that there are some; the screen must not
+// be confirmed then. A width or height of 0 means that size is unknown and
+// sets no limit, as in Bubble Tea's renderer.
 func (m *programModel) confirmView() (view string, ok bool) {
-	warnings := len(m.riskLines)
-	if m.warning != "" {
-		warnings++
-	}
-	if view, ok = m.fit(m.confirmBlocks(0)); !ok && warnings > 0 {
-		view, ok = m.fit(m.confirmBlocks(warnings))
-	}
-	if !ok {
-		view = tooSmall
-		if m.width > 0 {
-			view = ansi.Truncate(view, m.width, "…")
+	for _, summarise := range []bool{false, true} {
+		if summarise && len(m.riskLines) == 0 {
+			break
+		}
+		for level := confirmFull; level <= confirmNoPrompt; level++ {
+			lines := m.wrap(m.confirmLines(level, summarise))
+			tooWide := m.width > 0 && slices.ContainsFunc(lines, func(l string) bool { return ansi.StringWidth(l) > m.width })
+			if !tooWide && (m.height <= 0 || len(lines) <= m.height) {
+				return strings.Join(lines, "\n"), true
+			}
 		}
 	}
-	return view, ok
+	view = tooSmall
+	if m.width > 0 {
+		view = ansi.Truncate(view, m.width, "…")
+	}
+	return view, false
 }
 
-type confirmBlock struct {
-	text string // one line before wrapping
-	keep int
+// wrap breaks text into lines no wider than the terminal.
+func (m *programModel) wrap(text []string) []string {
+	var lines []string
+	for _, t := range text {
+		t = printable(t)
+		if m.width > 0 {
+			// Wrap can overflow at some break points; Hardwrap catches those.
+			t = ansi.Hardwrap(ansi.Wrap(t, m.width, ""), m.width, true)
+		}
+		lines = append(lines, strings.Split(t, "\n")...)
+	}
+	return lines
 }
 
-// confirmBlocks builds the confirm screen. With summarised above zero, that
-// many warnings are replaced by a line saying how many there are.
-func (m *programModel) confirmBlocks(summarised int) []confirmBlock {
+// confirmLines builds the confirm screen condensed to level. With summarise,
+// the risk warnings are replaced by a line saying how many there are.
+func (m *programModel) confirmLines(level int, summarise bool) []string {
 	sel := m.model.Selected()
 	var rm, tr, run int
 	for _, it := range sel {
@@ -380,62 +445,47 @@ func (m *programModel) confirmBlocks(summarised int) []confirmBlock {
 			rm++
 		}
 	}
-	blank := confirmBlock{"", confirmBlank}
-	out := []confirmBlock{
-		{fmt.Sprintf("Clean %d item(s), freeing %s?", len(sel), humized(m.model.SelectedBytes())), confirmRequired},
-		blank,
-		{fmt.Sprintf("  %d delete (caches/build — removed directly)", rm), confirmDetail},
-		{fmt.Sprintf("  %d trash  (user data — recoverable from Trash)", tr), confirmDetail},
-		{fmt.Sprintf("  %d tool   (run a cleanup command)", run), confirmDetail},
-		blank,
-	}
-	if summarised > 0 {
-		text := "  ! 1 warning, enlarge the window to read it"
-		if summarised > 1 {
-			text = fmt.Sprintf("  ! %d warnings, enlarge the window to read them", summarised)
+	var out []string
+	blank := func() {
+		if level < confirmNoBlanks {
+			out = append(out, "")
 		}
-		out = append(out, confirmBlock{text, confirmRequired})
 	}
-	if m.checking {
-		out = append(out, confirmBlock{"Checking git status and running processes…", confirmRequired})
+	out = append(out, fmt.Sprintf("Clean %d item(s), freeing %s?", len(sel), humized(m.model.SelectedBytes())))
+	blank()
+	if level < confirmOneLineSplit {
+		out = append(out,
+			fmt.Sprintf("  %d delete (caches/build — removed directly)", rm),
+			fmt.Sprintf("  %d trash  (user data — recoverable from Trash)", tr),
+			fmt.Sprintf("  %d tool   (run a cleanup command)", run))
 	} else {
-		if summarised == 0 && len(m.riskLines) > 0 {
-			for _, line := range m.riskLines {
-				out = append(out, confirmBlock{"  ! " + line, confirmRequired})
-			}
-			out = append(out, blank)
+		out = append(out, fmt.Sprintf("%d delete · %d trash · %d tool", rm, tr, run))
+	}
+	blank()
+	switch {
+	case m.checking:
+		out = append(out, "Checking git status and running processes…")
+	case summarise && len(m.riskLines) == 1:
+		out = append(out, "  ! 1 warning, enlarge the window to read it")
+	case summarise:
+		out = append(out, fmt.Sprintf("  ! %d warnings, enlarge the window to read them", len(m.riskLines)))
+	case len(m.riskLines) > 0:
+		for _, line := range m.riskLines {
+			out = append(out, "  ! "+line)
 		}
-		out = append(out, confirmBlock{"press enter/y to clean · n/q to go back", confirmPrompt})
+		blank()
+	}
+	if !m.checking && level < confirmNoPrompt {
+		out = append(out, "press enter/y to clean · n/q to go back")
 	}
 	// The settings warning goes last: Bubble Tea drops the top lines of a view
 	// taller than the terminal.
-	if m.warning != "" && summarised == 0 {
-		out = append(out, blank, confirmBlock{m.warning, confirmRequired})
+	if m.warning != "" {
+		blank()
+		out = append(out, m.warning)
 	}
-	return append(out, confirmBlock{"", confirmNewline})
-}
-
-// fit wraps the blocks to the width and drops the optional ones until the rest
-// is no taller than the terminal. A width or height of 0 means that size is
-// unknown and sets no limit, as in Bubble Tea's renderer. ok is false if the
-// required blocks do not fit.
-func (m *programModel) fit(blocks []confirmBlock) (view string, ok bool) {
-	for drop := confirmNewline; ; drop++ {
-		var lines []string
-		for _, b := range blocks {
-			text := printable(b.text)
-			if m.width > 0 {
-				text = ansi.Wrap(text, m.width, "")
-			}
-			lines = append(lines, strings.Split(text, "\n")...)
-		}
-		tooWide := m.width > 0 && slices.ContainsFunc(lines, func(l string) bool { return ansi.StringWidth(l) > m.width })
-		if !tooWide && (m.height <= 0 || len(lines) <= m.height) {
-			return strings.Join(lines, "\n"), true
-		}
-		if drop == confirmRequired {
-			return "", false
-		}
-		blocks = slices.DeleteFunc(blocks, func(b confirmBlock) bool { return b.keep == drop })
+	if level < confirmNoNewline {
+		out = append(out, "")
 	}
+	return out
 }

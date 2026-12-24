@@ -166,24 +166,34 @@ func TestStaleRiskResultIsDropped(t *testing.T) {
 	m := newProgram(manyItems(3))
 	m.risk = func(context.Context, []rules.Item) []string { return []string{"old warning"} }
 	first := press(m, " ", "enter")
-	press(m, "n") // back to the list before the check answers
-	if m.stage != stageList || m.checking {
-		t.Fatalf("stage=%v checking=%v", m.stage, m.checking)
-	}
-	m.Update(first()) // the stale answer arrives while browsing
+	msg := first() // the check finishes; its message is queued
+	press(m, "n")  // and the user leaves before it is delivered
+
+	m.Update(msg) // arrives while browsing
 	if len(m.riskLines) != 0 {
 		t.Fatalf("a stale result must be dropped, got %q", m.riskLines)
 	}
 
 	m.risk = func(context.Context, []rules.Item) []string { return nil }
-	second := press(m, "enter")
-	m.Update(first()) // the stale answer arrives again, now on the confirm screen
-	if !m.checking || len(m.riskLines) != 0 {
-		t.Fatalf("a stale result must not end the new check: checking=%v lines=%q", m.checking, m.riskLines)
+	second := press(m, "down", " ", "enter") // a different selection
+	m.Update(msg)                            // arrives during the new check
+	if !m.checking || len(m.riskLines) != 0 || strings.Contains(m.View(), "old warning") {
+		t.Fatalf("a stale result must not end the new check: checking=%v view:\n%s", m.checking, m.View())
 	}
 	m.Update(second())
 	if m.checking || strings.Contains(m.View(), "!") {
 		t.Fatalf("checking=%v view:\n%s", m.checking, m.View())
+	}
+}
+
+func TestQueuedResultNeverShowsForAnEmptySelection(t *testing.T) {
+	m := newProgram(manyItems(3))
+	m.risk = func(context.Context, []rules.Item) []string { return []string{"old warning"} }
+	msg := press(m, " ", "enter")()
+	press(m, "n", " ", "enter") // untick everything: no new check starts
+	m.Update(msg)
+	if len(m.riskLines) != 0 || strings.Contains(m.View(), "old warning") {
+		t.Fatalf("view:\n%s", m.View())
 	}
 }
 
@@ -247,32 +257,86 @@ func TestCouldNotCheckIsShown(t *testing.T) {
 }
 
 func TestShortTerminalSummarisesWarnings(t *testing.T) {
-	m := confirmScreen(3, "excluded folders unknown", "first warning", "second warning")
+	const title, settings = "Clean 3 item(s), freeing 3.0KB?", "excluded folders unknown"
+	const split, summary = "3 delete · 0 trash · 0 tool", "2 warnings, enlarge the window to read them"
+	m := confirmScreen(3, settings, "first warning", "second warning")
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
 	view := m.View()
-	for _, want := range []string{"Clean 3 item(s), freeing 3.0KB?", "3 delete", "first warning", "second warning", "excluded folders unknown"} {
+	for _, want := range []string{title, "3 delete", "0 trash", "0 tool", "first warning", "second warning", settings, "press enter/y"} {
 		if !strings.Contains(view, want) {
 			t.Fatalf("tall view lacks %q:\n%s", want, view)
 		}
 	}
 
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 4}) // decoration goes, warnings stay
-	view = m.View()
-	for _, want := range []string{"freeing 3.0KB?", "first warning", "second warning", "excluded folders unknown"} {
-		if !strings.Contains(view, want) {
-			t.Fatalf("height 4 lacks %q:\n%s", want, view)
+	for h, want := range map[int][]string{
+		5: {title, split, "first warning", "second warning", settings},
+		4: {title, split, summary, settings},
+	} {
+		m.Update(tea.WindowSizeMsg{Width: 80, Height: h})
+		got := strings.Split(m.View(), "\n")
+		if len(got) != len(want) {
+			t.Fatalf("height %d:\n%s", h, m.View())
+		}
+		for i := range want {
+			if !strings.Contains(got[i], want[i]) {
+				t.Errorf("height %d line %d = %q, want %q", h, i, got[i], want[i])
+			}
 		}
 	}
 
-	m.Update(tea.WindowSizeMsg{Width: 80, Height: 3})
-	view = m.View()
-	if !strings.Contains(view, "freeing 3.0KB?") || !strings.Contains(view, "3 warnings, enlarge the window to read them") ||
-		!strings.Contains(view, "press enter/y") {
-		t.Fatalf("height 3:\n%s", view)
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 3}) // no room for the split and both warnings
+	press(m, "y")
+	if view = m.View(); m.confirmed || view != "terminal too small to confirm, enlarge the window" {
+		t.Fatalf("height 3: confirmed=%v view:\n%s", m.confirmed, view)
 	}
+
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 4})
 	press(m, "y")
 	if !m.confirmed {
-		t.Fatal("the summary and the warning count are shown: confirm should work")
+		t.Fatal("height 4 shows all that is required: confirm should work")
+	}
+}
+
+func TestConfirmNeedsTheMethodSplit(t *testing.T) {
+	items := []rules.Item{
+		{Label: "cache", Bytes: 1024, Tier: rules.Safe},
+		{Label: "photos", Bytes: 1024, Tier: rules.Review, Method: rules.Trash},
+		{Label: "brew", Bytes: 1024, Tier: rules.Safe, Method: rules.Command},
+	}
+	for h := 1; h <= 12; h++ {
+		m := newProgram(items)
+		press(m, " ", "down", " ", "down", " ", "enter")
+		m.Update(tea.WindowSizeMsg{Width: 80, Height: h})
+		view := m.View()
+		press(m, "y")
+		if m.confirmed != (h >= 2) {
+			t.Fatalf("height %d: confirmed=%v view:\n%s", h, m.confirmed, view)
+		}
+		if !m.confirmed {
+			continue
+		}
+		for _, want := range []string{"1 delete", "1 trash", "1 tool"} {
+			if !strings.Contains(view, want) {
+				t.Errorf("height %d: confirmed without %q:\n%s", h, want, view)
+			}
+		}
+	}
+}
+
+func TestWrapOverflowDoesNotBlockConfirm(t *testing.T) {
+	for _, w := range []int{14, 15} {
+		m := confirmScreen(1, "", "…node_modules  - stop it")
+		m.Update(tea.WindowSizeMsg{Width: w, Height: 60})
+		view := m.View()
+		for _, line := range strings.Split(view, "\n") {
+			if ansi.StringWidth(line) > w {
+				t.Fatalf("width %d: line too wide: %q", w, line)
+			}
+		}
+		press(m, "y")
+		if !m.confirmed {
+			t.Errorf("width %d: 60 rows are plenty:\n%s", w, view)
+		}
 	}
 }
 
@@ -326,8 +390,16 @@ func TestConfirmViewFitsEverySize(t *testing.T) {
 				if !strings.Contains(flat, "Clean3item(s),freeing3.0KB?") {
 					t.Fatalf("%dx%d: confirmed without the delete summary:\n%s", w, h, view)
 				}
-				whole := strings.Contains(flat, "END") && strings.Contains(flat, "second?line") && strings.Contains(flat, "excludedfoldersunknown")
-				if warned && !whole && !strings.Contains(flat, "3warnings,enlargethewindowtoreadthem") {
+				for _, want := range []string{"3delete", "0trash", "0tool"} {
+					if !strings.Contains(flat, want) {
+						t.Fatalf("%dx%d: confirmed without the method split:\n%s", w, h, view)
+					}
+				}
+				if warned && !strings.Contains(flat, "excludedfoldersunknown") {
+					t.Fatalf("%dx%d: confirmed without the settings warning:\n%s", w, h, view)
+				}
+				whole := strings.Contains(flat, "END") && strings.Contains(flat, "second?line")
+				if warned && !whole && !strings.Contains(flat, "2warnings,enlargethewindowtoreadthem") {
 					t.Fatalf("%dx%d: confirmed with warnings hidden:\n%s", w, h, view)
 				}
 			}
@@ -691,6 +763,97 @@ func TestNarrowAndOddLabelsStayOnOneLineWithinTheWidth(t *testing.T) {
 		for _, line := range lines {
 			if got := ansi.StringWidth(line); got > w {
 				t.Errorf("width %d: line is %d wide: %q", w, got, line)
+			}
+		}
+	}
+}
+
+// twins are two paths that differ only where a middle cut removes them.
+func twins() (string, string) {
+	head, tail := "/Users/someone/projects/", strings.Repeat("/nested/folder", 5)+"/node_modules"
+	return head + "client-alpha" + tail, head + "client-omega" + tail
+}
+
+// detail returns the full-label lines under the list, joined.
+func detail(view string) string {
+	var out string
+	for _, line := range strings.Split(view, "\n") {
+		if strings.HasPrefix(line, "  /") || (out != "" && strings.HasPrefix(line, "  ") && !strings.HasPrefix(line, "  [")) {
+			out += line[2:]
+		}
+	}
+	return out
+}
+
+func TestShortenedCursorLabelIsShownInFull(t *testing.T) {
+	a, b := twins()
+	m := newProgram([]rules.Item{{Label: a, Bytes: 1024, Tier: rules.Safe}, {Label: b, Bytes: 1024, Tier: rules.Safe}, {Label: "short", Bytes: 1024, Tier: rules.Safe}})
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
+	lines := strings.Split(m.View(), "\n")
+	if lines[3][2:] != lines[4][2:] {
+		t.Fatalf("the rows are meant to look identical:\n%s", m.View())
+	}
+	if got := detail(m.View()); got != a {
+		t.Errorf("detail = %q, want %q:\n%s", got, a, m.View())
+	}
+	press(m, "down")
+	if got := detail(m.View()); got != b {
+		t.Errorf("detail = %q, want %q:\n%s", got, b, m.View())
+	}
+	press(m, "down")
+	if got := detail(m.View()); got != "" {
+		t.Errorf("a label that fits needs no detail, got %q", got)
+	}
+}
+
+func TestNoDetailLineWhenLabelsFit(t *testing.T) {
+	for _, m := range []*programModel{newProgram(manyItems(3)), newProgram(nil)} {
+		m.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
+		want := 4 + len(m.model.Items()) // title, SELECTED, blank, rows, newline
+		if got := len(strings.Split(m.View(), "\n")); got != want {
+			t.Errorf("%d lines, want %d:\n%s", got, want, m.View())
+		}
+	}
+}
+
+func TestDetailLineStaysWithinTheHeight(t *testing.T) {
+	long := "/x/" + strings.Repeat("abcdefghij", 30) + "\u202e\n/end"
+	for _, warning := range []string{"", "excluded folders unknown"} {
+		for _, n := range []int{1, 40} {
+			var items []rules.Item
+			for range n {
+				items = append(items, rules.Item{Label: long, Bytes: 1024, Tier: rules.Safe})
+			}
+			for h := 1; h <= 12; h++ {
+				m := newProgram(items)
+				m.warning = warning
+				m.Update(tea.WindowSizeMsg{Width: 40, Height: h})
+				for range n - 1 {
+					press(m, "down")
+				}
+				view := m.View()
+				lines := strings.Split(view, "\n")
+				if len(lines) > h || !strings.Contains(view, "> [ ] ") || strings.ContainsRune(view, '\u202e') {
+					t.Fatalf("%d items, height %d:\n%s", n, h, view)
+				}
+				if warning != "" && h >= 2 && !strings.Contains(view, warning) {
+					t.Fatalf("height %d: the detail displaced the warning:\n%s", h, view)
+				}
+				for _, line := range lines {
+					if ansi.StringWidth(line) > 40 {
+						t.Fatalf("height %d: line too wide: %q", h, line)
+					}
+				}
+				got := detail(view)
+				if got != "" && (!strings.HasSuffix(got, "…") || len(strings.Split(got, "…")[0]) < 80) {
+					t.Fatalf("height %d: detail must be whole: 3 lines and an ellipsis, got %q", h, got)
+				}
+				if h >= 10 && got == "" {
+					t.Fatalf("height %d: detail missing:\n%s", h, view)
+				}
+				if h >= 10 && n > 1 && !strings.Contains(view, "of 40") {
+					t.Fatalf("height %d: the position line was not budgeted:\n%s", h, view)
+				}
 			}
 		}
 	}
