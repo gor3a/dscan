@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -75,6 +76,10 @@ func run(in io.Reader, out io.Writer, goos, home string, opts serveOpts) error {
 
 	for req := range reqs {
 		if req.Excludes != nil {
+			if err := checkExcludes(req.Excludes); err != nil {
+				s.emit(Event{Event: "error", Message: "bad request: " + err.Error()})
+				continue
+			}
 			s.excludes = req.Excludes
 		}
 		switch req.Cmd {
@@ -114,8 +119,9 @@ type server struct {
 	rootOf     map[string]string              // artifact id -> project root (projects tab), guarded by mu
 	wg         sync.WaitGroup                 // all in-flight ops (drained before Run returns)
 	// excludes is the list of the latest request that carried one (an empty
-	// list counts). Deletions and requests that carry none are checked against
-	// it. Only the request loop touches the field.
+	// list counts). Deletions, leftovers and the toolchains scan are checked
+	// against it; the cleanup, projects and map scans use only their own
+	// request's list. Only the request loop touches the field.
 	excludes []string
 }
 
@@ -513,6 +519,13 @@ func (s *server) uninstall(tab string, paths []string) {
 		var trashed int64
 		var errs, failed []string
 		ex := scan.NewExcludes(excludes)
+		// The app comes first. If it has to stay, its support files stay too:
+		// trashing them alone would leave it broken.
+		if len(paths) > 0 && protected(ex, paths[0]) {
+			msg := filepath.Base(paths[0]) + ": " + excludedRefusal
+			s.emit(Event{Event: "cleanResult", Tab: tab, Errors: []string{msg}, Failed: paths})
+			return
+		}
 		for _, p := range paths {
 			if p == "" || !filepath.IsAbs(p) {
 				errs = append(errs, "invalid path: "+p)
@@ -539,6 +552,17 @@ func (s *server) uninstall(tab string, paths []string) {
 		}
 		s.emit(Event{Event: "cleanResult", Tab: tab, Trashed: trashed, Errors: errs, Failed: failed})
 	}()
+}
+
+// checkExcludes refuses a list holding an entry that would protect nothing as
+// written: empty, relative or the filesystem root.
+func checkExcludes(list []string) error {
+	for _, e := range list {
+		if c := filepath.Clean(e); !filepath.IsAbs(c) || filepath.Dir(c) == c {
+			return fmt.Errorf("excluded folder %q must be an absolute path below the root", e)
+		}
+	}
+	return nil
 }
 
 const excludedRefusal = "not removed: it is in, or contains, an excluded folder"
