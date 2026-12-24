@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"unicode"
 
@@ -46,6 +48,18 @@ const (
 	keepRow
 )
 
+// Confirm view blocks by how long they survive on a short terminal: the lowest
+// level goes first, a level at a time. Required blocks are never dropped.
+const (
+	confirmNewline = iota
+	confirmBlank
+	confirmDetail // the split by method
+	confirmPrompt
+	confirmRequired // what is deleted, and the warnings
+)
+
+const tooSmall = "terminal too small to confirm, enlarge the window"
+
 type programModel struct {
 	model      *tui.Model
 	cursor     int
@@ -57,6 +71,22 @@ type programModel struct {
 	stage      stage
 	confirmed  bool
 	warning    string // shown on every screen, e.g. unreadable settings
+
+	// risk, when set, is run for the selection each time the confirm screen
+	// opens; it returns warning lines to show there. It runs off the UI
+	// goroutine and the screen cannot be confirmed until it has answered. ctx
+	// is cancelled when the screen is left, and the answer is then discarded.
+	risk       func(ctx context.Context, sel []rules.Item) []string
+	riskSeq    int // identifies the check in flight; other results are dropped
+	riskCancel context.CancelFunc
+	checking   bool
+	riskLines  []string
+}
+
+// riskMsg carries a finished risk check back to Update.
+type riskMsg struct {
+	seq   int
+	lines []string
 }
 
 func newProgram(items []rules.Item) *programModel {
@@ -74,6 +104,11 @@ func (m *programModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 	case tea.WindowSizeMsg:
 		m.sized, m.width, m.height = true, msg.Width, msg.Height
 		m.scroll()
+	case riskMsg:
+		if msg.seq == m.riskSeq && m.stage == stageConfirm {
+			m.stopRisk()
+			m.riskLines = msg.lines
+		}
 	case tea.KeyMsg:
 		return m.key(msg)
 	}
@@ -82,9 +117,10 @@ func (m *programModel) Update(msg tea.Msg) (tea.Model, tea.Cmd) {
 
 func (m *programModel) key(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if key.String() == "ctrl+c" {
+		m.stopRisk()
 		return m, tea.Quit // always cancel, never confirm
 	}
-	if m.hidden() {
+	if m.stage == stageList && m.hidden() {
 		switch key.String() {
 		case " ", "enter", "y":
 			return m, nil // never act on what is not displayed
@@ -93,10 +129,17 @@ func (m *programModel) key(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 	if m.stage == stageConfirm {
 		switch key.String() {
 		case "enter", "y":
+			if m.checking {
+				return m, nil // the warnings have not loaded yet
+			}
+			if _, fits := m.confirmView(); !fits {
+				return m, nil // never confirm what cannot be shown
+			}
 			m.confirmed = true
 			return m, tea.Quit
 		case "q", "esc", "n":
 			m.stage = stageList // back to the list, nothing cleaned
+			m.stopRisk()
 		}
 		return m, nil
 	}
@@ -116,9 +159,39 @@ func (m *programModel) key(key tea.KeyMsg) (tea.Model, tea.Cmd) {
 		m.model.Toggle(m.cursor)
 	case "enter":
 		m.stage = stageConfirm // gate: confirm before cleaning
+		m.riskLines = nil
+		if sel := m.model.Selected(); m.risk != nil && len(sel) > 0 {
+			m.scroll()
+			return m, m.startRisk(sel)
+		}
 	}
 	m.scroll()
 	return m, nil
+}
+
+// startRisk returns the command that checks sel.
+func (m *programModel) startRisk(sel []rules.Item) tea.Cmd {
+	m.riskSeq++
+	m.checking = true
+	ctx, cancel := context.WithCancel(context.Background())
+	m.riskCancel = cancel
+	seq, risk := m.riskSeq, m.risk
+	return func() tea.Msg {
+		lines := risk(ctx, sel)
+		if ctx.Err() != nil {
+			return nil // a cancelled check can look like "no risks"
+		}
+		return riskMsg{seq: seq, lines: lines}
+	}
+}
+
+// stopRisk ends the check in flight, if any.
+func (m *programModel) stopRisk() {
+	if m.riskCancel != nil {
+		m.riskCancel()
+		m.riskCancel = nil
+	}
+	m.checking = false
 }
 
 // hidden reports a terminal with no room to draw anything.
@@ -155,17 +228,12 @@ func (m *programModel) scroll() {
 }
 
 func (m *programModel) View() string {
+	if m.stage == stageConfirm {
+		view, _ := m.confirmView()
+		return view
+	}
 	if m.hidden() {
 		return ""
-	}
-	// The warning goes last: Bubble Tea drops the top lines of a view taller
-	// than the terminal.
-	var footer string
-	if m.warning != "" {
-		footer = "\n" + m.warning + "\n"
-	}
-	if m.stage == stageConfirm {
-		return m.confirmView() + footer
 	}
 	return m.listView()
 }
@@ -245,8 +313,34 @@ func printable(s string) string {
 	}, s)
 }
 
-// confirmView summarizes what will happen before any deletion.
-func (m *programModel) confirmView() string {
+// confirmView summarizes what will happen before any deletion, fitted to the
+// terminal. ok is false when the terminal cannot show what will be deleted and
+// that there are warnings; the screen must not be confirmed then.
+func (m *programModel) confirmView() (view string, ok bool) {
+	warnings := len(m.riskLines)
+	if m.warning != "" {
+		warnings++
+	}
+	if view, ok = m.fit(m.confirmBlocks(0)); !ok && warnings > 0 {
+		view, ok = m.fit(m.confirmBlocks(warnings))
+	}
+	if !ok {
+		view = tooSmall
+		if m.width > 0 {
+			view = ansi.Truncate(view, m.width, "…")
+		}
+	}
+	return view, ok
+}
+
+type confirmBlock struct {
+	text string // one line before wrapping
+	keep int
+}
+
+// confirmBlocks builds the confirm screen. With summarised above zero, that
+// many warnings are replaced by a line saying how many there are.
+func (m *programModel) confirmBlocks(summarised int) []confirmBlock {
 	sel := m.model.Selected()
 	var rm, tr, run int
 	for _, it := range sel {
@@ -259,10 +353,62 @@ func (m *programModel) confirmView() string {
 			rm++
 		}
 	}
-	out := fmt.Sprintf("Clean %d item(s), freeing %s?\n\n", len(sel), humized(m.model.SelectedBytes()))
-	out += fmt.Sprintf("  %d delete (caches/build — removed directly)\n", rm)
-	out += fmt.Sprintf("  %d trash  (user data — recoverable from Trash)\n", tr)
-	out += fmt.Sprintf("  %d tool   (run a cleanup command)\n\n", run)
-	out += "press enter/y to clean · n/q to go back\n"
-	return out
+	blank := confirmBlock{"", confirmBlank}
+	out := []confirmBlock{
+		{fmt.Sprintf("Clean %d item(s), freeing %s?", len(sel), humized(m.model.SelectedBytes())), confirmRequired},
+		blank,
+		{fmt.Sprintf("  %d delete (caches/build — removed directly)", rm), confirmDetail},
+		{fmt.Sprintf("  %d trash  (user data — recoverable from Trash)", tr), confirmDetail},
+		{fmt.Sprintf("  %d tool   (run a cleanup command)", run), confirmDetail},
+		blank,
+	}
+	if summarised > 0 {
+		text := "  ! 1 warning, enlarge the window to read it"
+		if summarised > 1 {
+			text = fmt.Sprintf("  ! %d warnings, enlarge the window to read them", summarised)
+		}
+		out = append(out, confirmBlock{text, confirmRequired})
+	}
+	if m.checking {
+		out = append(out, confirmBlock{"Checking git status and running processes…", confirmRequired})
+	} else {
+		if summarised == 0 && len(m.riskLines) > 0 {
+			for _, line := range m.riskLines {
+				out = append(out, confirmBlock{"  ! " + line, confirmRequired})
+			}
+			out = append(out, blank)
+		}
+		out = append(out, confirmBlock{"press enter/y to clean · n/q to go back", confirmPrompt})
+	}
+	// The settings warning goes last: Bubble Tea drops the top lines of a view
+	// taller than the terminal.
+	if m.warning != "" && summarised == 0 {
+		out = append(out, blank, confirmBlock{m.warning, confirmRequired})
+	}
+	return append(out, confirmBlock{"", confirmNewline})
+}
+
+// fit wraps the blocks to the width and drops the optional ones until the rest
+// is no taller than the terminal. A width or height of 0 means that size is
+// unknown and sets no limit, as in Bubble Tea's renderer. ok is false if the
+// required blocks do not fit.
+func (m *programModel) fit(blocks []confirmBlock) (view string, ok bool) {
+	for drop := confirmNewline; ; drop++ {
+		var lines []string
+		for _, b := range blocks {
+			text := printable(b.text)
+			if m.width > 0 {
+				text = ansi.Wrap(text, m.width, "")
+			}
+			lines = append(lines, strings.Split(text, "\n")...)
+		}
+		tooWide := m.width > 0 && slices.ContainsFunc(lines, func(l string) bool { return ansi.StringWidth(l) > m.width })
+		if !tooWide && (m.height <= 0 || len(lines) <= m.height) {
+			return strings.Join(lines, "\n"), true
+		}
+		if drop == confirmRequired {
+			return "", false
+		}
+		blocks = slices.DeleteFunc(blocks, func(b confirmBlock) bool { return b.keep == drop })
+	}
 }

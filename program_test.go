@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -122,6 +124,233 @@ func TestLabelColumnWidensForLongLabelsUpToACap(t *testing.T) {
 	}
 	if m = newProgram(manyItems(1)); m.labelWidth != 32 {
 		t.Errorf("labelWidth = %d, want the 32 floor", m.labelWidth)
+	}
+}
+
+func TestConfirmWaitsForTheRiskCheck(t *testing.T) {
+	m := newProgram(manyItems(3))
+	var asked []rules.Item
+	m.risk = func(_ context.Context, sel []rules.Item) []string {
+		asked = sel
+		return []string{"node (pid 7) is running in item-000"}
+	}
+	cmd := press(m, " ", "enter")
+	if cmd == nil || !m.checking || m.stage != stageConfirm {
+		t.Fatalf("opening confirm should start a check: cmd=%v checking=%v", cmd != nil, m.checking)
+	}
+	if !strings.Contains(m.View(), "Checking git status and running processes") {
+		t.Errorf("confirm view while checking:\n%s", m.View())
+	}
+
+	press(m, "enter") // too early
+	if m.confirmed {
+		t.Fatal("confirm must be ignored while the check is running")
+	}
+
+	m.Update(cmd()) // the check finishes
+	if m.checking || len(asked) != 1 || asked[0].Label != "item-000" {
+		t.Fatalf("checking=%v asked=%+v", m.checking, asked)
+	}
+	view := m.View()
+	if !strings.Contains(view, "! node (pid 7) is running in item-000") || !strings.Contains(view, "press enter/y to clean") {
+		t.Errorf("confirm view with warnings:\n%s", view)
+	}
+
+	press(m, "y")
+	if !m.confirmed {
+		t.Fatal("confirm should work once the check has answered")
+	}
+}
+
+func TestStaleRiskResultIsDropped(t *testing.T) {
+	m := newProgram(manyItems(3))
+	m.risk = func(context.Context, []rules.Item) []string { return []string{"old warning"} }
+	first := press(m, " ", "enter")
+	press(m, "n") // back to the list before the check answers
+	if m.stage != stageList || m.checking {
+		t.Fatalf("stage=%v checking=%v", m.stage, m.checking)
+	}
+	m.Update(first()) // the stale answer arrives while browsing
+	if len(m.riskLines) != 0 {
+		t.Fatalf("a stale result must be dropped, got %q", m.riskLines)
+	}
+
+	m.risk = func(context.Context, []rules.Item) []string { return nil }
+	second := press(m, "enter")
+	m.Update(first()) // the stale answer arrives again, now on the confirm screen
+	if !m.checking || len(m.riskLines) != 0 {
+		t.Fatalf("a stale result must not end the new check: checking=%v lines=%q", m.checking, m.riskLines)
+	}
+	m.Update(second())
+	if m.checking || strings.Contains(m.View(), "!") {
+		t.Fatalf("checking=%v view:\n%s", m.checking, m.View())
+	}
+}
+
+func TestConfirmWithoutARiskCheckIsImmediate(t *testing.T) {
+	m := newProgram(manyItems(2))
+	if cmd := press(m, " ", "enter"); cmd != nil || m.checking {
+		t.Fatal("no risk func: nothing to wait for")
+	}
+	press(m, "enter")
+	if !m.confirmed {
+		t.Fatal("enter should confirm")
+	}
+}
+
+// confirmScreen opens the confirm screen on n selected items and delivers the
+// given warning lines.
+func confirmScreen(n int, settings string, lines ...string) *programModel {
+	m := newProgram(manyItems(n))
+	m.warning = settings
+	m.risk = func(context.Context, []rules.Item) []string { return lines }
+	for range n {
+		press(m, " ", "down")
+	}
+	m.Update(press(m, "enter")())
+	return m
+}
+
+func TestLeavingConfirmCancelsTheRiskCheck(t *testing.T) {
+	for _, key := range []string{"n", "q", "esc", "ctrl+c"} {
+		m := newProgram(manyItems(3))
+		var got context.Context
+		m.risk = func(ctx context.Context, _ []rules.Item) []string {
+			got = ctx
+			return nil // what a cancelled check may return: must not read as "no risks"
+		}
+		cmd := press(m, " ", "enter")
+		var quit tea.Cmd
+		if key == "ctrl+c" {
+			_, quit = m.Update(tea.KeyMsg{Type: tea.KeyCtrlC})
+			if quit == nil || quit() != tea.Quit() || m.confirmed {
+				t.Fatal("ctrl+c must quit, unconfirmed, while the check runs")
+			}
+		} else {
+			press(m, key)
+		}
+		if msg := cmd(); msg != nil {
+			t.Errorf("%s: a cancelled check must be discarded, got %#v", key, msg)
+		}
+		if got == nil || got.Err() == nil {
+			t.Errorf("%s: the check's context was not cancelled", key)
+		}
+	}
+}
+
+func TestCouldNotCheckIsShown(t *testing.T) {
+	line := "Couldn't check for running processes."
+	m := confirmScreen(1, "", line)
+	if view := m.View(); !strings.Contains(view, "! "+line) {
+		t.Fatalf("view:\n%s", view)
+	}
+}
+
+func TestShortTerminalSummarisesWarnings(t *testing.T) {
+	m := confirmScreen(3, "excluded folders unknown", "first warning", "second warning")
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 20})
+	view := m.View()
+	for _, want := range []string{"Clean 3 item(s), freeing 3.0KB?", "3 delete", "first warning", "second warning", "excluded folders unknown"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("tall view lacks %q:\n%s", want, view)
+		}
+	}
+
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 4}) // decoration goes, warnings stay
+	view = m.View()
+	for _, want := range []string{"freeing 3.0KB?", "first warning", "second warning", "excluded folders unknown"} {
+		if !strings.Contains(view, want) {
+			t.Fatalf("height 4 lacks %q:\n%s", want, view)
+		}
+	}
+
+	m.Update(tea.WindowSizeMsg{Width: 80, Height: 3})
+	view = m.View()
+	if !strings.Contains(view, "freeing 3.0KB?") || !strings.Contains(view, "3 warnings, enlarge the window to read them") ||
+		!strings.Contains(view, "press enter/y") {
+		t.Fatalf("height 3:\n%s", view)
+	}
+	press(m, "y")
+	if !m.confirmed {
+		t.Fatal("the summary and the warning count are shown: confirm should work")
+	}
+}
+
+func TestConfirmRefusedWhenTooSmall(t *testing.T) {
+	for _, size := range []tea.WindowSizeMsg{{Width: 80, Height: 1}, {Width: 6, Height: 4}, {Width: 1, Height: 50}} {
+		m := confirmScreen(3, "", "a warning")
+		m.Update(size)
+		press(m, "enter", "y")
+		view := m.View()
+		if m.confirmed {
+			t.Errorf("%+v: confirmed on a screen that cannot show what is deleted:\n%s", size, view)
+		}
+		if size.Width == 80 && view != "terminal too small to confirm, enlarge the window" {
+			t.Errorf("%+v: view = %q", size, view)
+		}
+		press(m, "n")
+		if m.stage != stageList {
+			t.Errorf("%+v: going back must still work", size)
+		}
+	}
+}
+
+func TestConfirmViewFitsEverySize(t *testing.T) {
+	long := "uncommitted changes in /a/rather/long/path/" + strings.Repeat("界", 30) + " END"
+	for _, warned := range []bool{false, true} {
+		for w := 1; w <= 90; w++ {
+			for h := 1; h <= 20; h++ {
+				var m *programModel
+				if warned {
+					m = confirmScreen(3, "excluded folders unknown", long, "second\nline")
+				} else {
+					m = confirmScreen(3, "")
+				}
+				m.Update(tea.WindowSizeMsg{Width: w, Height: h})
+				view := m.View()
+				lines := strings.Split(view, "\n")
+				if len(lines) > h {
+					t.Fatalf("%dx%d: %d lines:\n%s", w, h, len(lines), view)
+				}
+				for _, line := range lines {
+					if ansi.StringWidth(line) > w {
+						t.Fatalf("%dx%d: line too wide: %q", w, h, line)
+					}
+				}
+				press(m, "y")
+				if !m.confirmed {
+					continue
+				}
+				// Ignore where lines wrapped.
+				flat := strings.Join(strings.Fields(strings.ReplaceAll(view, "\n", "")), "")
+				if !strings.Contains(flat, "Clean3item(s),freeing3.0KB?") {
+					t.Fatalf("%dx%d: confirmed without the delete summary:\n%s", w, h, view)
+				}
+				whole := strings.Contains(flat, "END") && strings.Contains(flat, "second?line") && strings.Contains(flat, "excludedfoldersunknown")
+				if warned && !whole && !strings.Contains(flat, "3warnings,enlargethewindowtoreadthem") {
+					t.Fatalf("%dx%d: confirmed with warnings hidden:\n%s", w, h, view)
+				}
+			}
+		}
+	}
+}
+
+func TestWarningsDoNotChangeWhatIsDeleted(t *testing.T) {
+	m := newProgram(manyItems(3))
+	m.risk = func(_ context.Context, sel []rules.Item) []string {
+		sel[0] = rules.Item{Label: "changed by the check"}
+		return []string{"a warning about item-001"}
+	}
+	press(m, " ", "down", "down", " ")
+	m.Update(press(m, "enter")())
+	press(m, "y")
+	var got []string
+	for _, it := range m.model.Selected() {
+		got = append(got, it.Label)
+	}
+	slices.Sort(got)
+	if !m.confirmed || !slices.Equal(got, []string{"item-000", "item-002"}) {
+		t.Fatalf("confirmed=%v selected=%q", m.confirmed, got)
 	}
 }
 
@@ -255,9 +484,31 @@ func TestZeroHeightRendersNothingAndActsOnNothing(t *testing.T) {
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 15})
 	press(m, " ", "enter")
 	m.Update(tea.WindowSizeMsg{Width: 80, Height: 0})
-	press(m, "enter", "y")
-	if m.View() != "" || m.confirmed {
-		t.Fatalf("confirmed an invisible prompt: %v, view %q", m.confirmed, m.View())
+	// On the confirm screen a height of 0 means the size is unknown: the whole
+	// screen is drawn and can be confirmed.
+	if view := m.View(); !strings.Contains(view, "Clean 1 item(s)") || !strings.Contains(view, "press enter/y") {
+		t.Fatalf("view %q", view)
+	}
+	press(m, "y")
+	if !m.confirmed {
+		t.Fatal("unknown size: confirm should work")
+	}
+}
+
+func TestConfirmWithAnUnknownSizeShowsEverything(t *testing.T) {
+	for _, size := range []tea.WindowSizeMsg{{}, {Width: 80}, {Height: 40}} {
+		m := confirmScreen(3, "excluded folders unknown", "first warning")
+		m.Update(size)
+		view := m.View()
+		for _, want := range []string{"freeing 3.0KB?", "3 delete", "first warning", "press enter/y", "excluded folders unknown"} {
+			if !strings.Contains(view, want) {
+				t.Errorf("%+v: view lacks %q:\n%s", size, want, view)
+			}
+		}
+		press(m, "enter")
+		if !m.confirmed {
+			t.Errorf("%+v: confirm should work", size)
+		}
 	}
 }
 
