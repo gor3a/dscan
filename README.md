@@ -258,6 +258,10 @@ same shape the desktop app uses, and `--yes` adds a `clean` object. Each entry i
 | `not-a-project` | under a dot folder or `Library` directly in a home folder, inside an app bundle, a dependency or a packaged app, a control character in its path, or no project file beside it |
 | `recent` | the project changed within `--older-than`, or that could not be checked |
 
+Without `--yes`, a top-level `warnings` list of texts is present when excluded
+folders may not be honoured: the settings could not be read, or an `--exclude`
+path does not exist. Check it before you act on `items`.
+
 On `projects`, `--yes` also adds `clean.warnings` when at least one artifact
 passed the other checks: `git` (`project`, `state`: `dirty`, `clean` or
 `unknown`), `procs` (`pid`, `name`, `fd`: `cwd` or `open`, `itemId`) and

@@ -30,13 +30,13 @@ func (e *cliEnv) runToolchains(args []string) int {
 	if len(pos) > 0 {
 		return e.usageError(fs, "unexpected argument %q", pos[0])
 	}
-	excludes, warning, err := e.excludes(fs, scope, e.home, mode.yes)
+	excludes, warning, warnings, err := e.excludes(fs, scope, e.home, mode.yes)
 	if err != nil {
 		fmt.Fprintln(e.stderr, "dscan:", printable(err.Error()))
 		return exitError
 	}
 	res := e.scanToolchains(names, excludes)
-	res.warning = warning
+	res.warning, res.warnings = warning, warnings
 	return e.finish(res, mode)
 }
 

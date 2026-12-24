@@ -155,10 +155,10 @@ func (s *scopeFlags) conflict() string {
 
 // excludes resolves the folders to leave alone in a scan of dir: the desktop
 // app's saved list, under sudo also that of the user who ran it, plus --exclude.
-// When the saved list cannot be read it is
-// unknown what the user protected, so with --yes that is an error; otherwise a
-// person decides, and warning says so.
-func (e *cliEnv) excludes(fs *flag.FlagSet, s scopeFlags, dir string, yes bool) (ex []string, warning string, err error) {
+// When a saved list cannot be read it is unknown what the user protected, so
+// with --yes that is an error; otherwise a person decides, and warning says so.
+// warnings adds the --exclude folders that do not exist, for --json.
+func (e *cliEnv) excludes(fs *flag.FlagSet, s scopeFlags, dir string, yes bool) (ex []string, warning string, warnings []string, err error) {
 	given := false
 	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "settings" })
 	// A leading dash can only have come from --settings=-file, a real file name;
@@ -177,12 +177,14 @@ func (e *cliEnv) excludes(fs *flag.FlagSet, s scopeFlags, dir string, yes bool) 
 	}
 	if err != nil {
 		if yes && errors.Is(err, errNoHome) {
-			return nil, "", fmt.Errorf("refusing to clean: %w", err)
+			return nil, "", nil, fmt.Errorf("refusing to clean: %w", err)
 		}
 		if yes {
-			return nil, "", fmt.Errorf("excluded folders unknown, refusing to clean (fix the settings file or pass --no-settings): %w", err)
+			return nil, "", nil, fmt.Errorf("excluded folders unknown, refusing to clean (fix the settings file or pass --no-settings): %w", err)
 		}
-		warning = printable("WARNING: excluded folders unknown, protected folders may be listed: " + err.Error())
+		why := "excluded folders unknown, protected folders may be listed: " + err.Error()
+		warnings = append(warnings, why)
+		warning = printable("WARNING: " + why)
 		fmt.Fprintln(e.stderr, "dscan:", warning)
 	}
 	extra := e.absPaths(s.exclude)
@@ -190,18 +192,19 @@ func (e *cliEnv) excludes(fs *flag.FlagSet, s scopeFlags, dir string, yes bool) 
 		// No home or working directory to resolve against: the path would
 		// silently protect nothing ("~/x" must not become "/x").
 		if !filepath.IsAbs(p) || underHome(s.exclude[i]) && !filepath.IsAbs(e.home) {
-			return nil, "", fmt.Errorf("cannot resolve --exclude %q: home or working directory unknown", s.exclude[i])
+			return nil, "", nil, fmt.Errorf("cannot resolve --exclude %q: home or working directory unknown", s.exclude[i])
 		}
 		// A mistyped folder protects nothing.
 		if _, err := os.Stat(p); err != nil {
 			err = fmt.Errorf("--exclude %q: %w", s.exclude[i], err)
 			if yes {
-				return nil, "", err
+				return nil, "", nil, err
 			}
+			warnings = append(warnings, err.Error())
 			fmt.Fprintln(e.stderr, printable("dscan: WARNING: "+err.Error()))
 		}
 	}
-	return excludesUnder(dir, append(saved, extra...)), warning, nil
+	return excludesUnder(dir, append(saved, extra...)), warning, warnings, nil
 }
 
 // sudoExcludes are the folders saved by the user who ran sudo, when that home is
@@ -437,14 +440,14 @@ func (e *cliEnv) runRoot(args []string) int {
 		fmt.Fprintln(e.stdout, "dscan", version)
 		return exitOK
 	}
-	excludes, warning, err := e.excludes(fs, scope, e.home, mode.yes)
+	excludes, warning, warnings, err := e.excludes(fs, scope, e.home, mode.yes)
 	if err != nil {
 		fmt.Fprintln(e.stderr, "dscan:", printable(err.Error()))
 		return exitError
 	}
 	started := e.now() // a snapshot carries the time its scan started
 	res := e.scanCatalog(*system, excludes)
-	res.warning = warning
+	res.warning, res.warnings = warning, warnings
 	// No snapshot of a partial view (a one-off --exclude), nor of a scan that may
 	// have covered a folder the user protected (excludes unknown: warning set).
 	if warning == "" && len(scope.exclude) == 0 {

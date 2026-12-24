@@ -51,7 +51,9 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   with `--dry-run --yes`.
 - **`--json`.** `dscan`, `dscan projects` and `dscan toolchains` print one JSON
   document with the scanned items, their tiers and sizes; with `--yes` it also
-  reports what was cleaned and what was skipped and why. `dscan history --json`
+  reports what was cleaned and what was skipped and why. A `warnings` list says
+  when excluded folders may not be honoured (unreadable settings, or an
+  `--exclude` path that does not exist). `dscan history --json`
   does the same for the history.
 - **`--exclude` on the command line** (repeatable), on top of the folders
   excluded in the desktop app. Both apply to every scan command. Under `sudo`,

@@ -36,6 +36,7 @@ type scanResult struct {
 	reclaimable int64
 	text        func(w io.Writer, s scanResult) // the plain-text listing
 	warning     string                          // shown in the checklist, e.g. unreadable settings
+	warnings    []string                        // for --json: every reason an exclude may not hold
 	snap        *history.Scan                   // history snapshot to store; nil stores none
 	yesNote     string                          // extra line --yes prints after its summary
 	withRisks   bool                            // projects: run the git/process check before cleaning
@@ -102,7 +103,8 @@ type report struct {
 	Disk        *engine.Disk    `json:"disk,omitempty"`
 	Items       []serve.ItemDTO `json:"items"`
 	Reclaimable int64           `json:"reclaimable"`
-	Clean       *cleanReport    `json:"clean,omitempty"` // present only with --yes
+	Clean       *cleanReport    `json:"clean,omitempty"`    // present only with --yes
+	Warnings    []string        `json:"warnings,omitempty"` // excluded folders that may not be honoured
 }
 
 // cleanReport is what `--yes` did (or, with --dry-run, would do).
@@ -193,7 +195,7 @@ func (e *cliEnv) record(s scanResult, ran cleanRun) {
 func (e *cliEnv) writeJSON(s scanResult, cr *cleanReport) int {
 	doc := report{
 		Schema: 1, Command: s.command, Root: s.root, Disk: s.disk,
-		Items: make([]serve.ItemDTO, 0, len(s.rows)), Reclaimable: s.reclaimable, Clean: cr,
+		Items: make([]serve.ItemDTO, 0, len(s.rows)), Reclaimable: s.reclaimable, Clean: cr, Warnings: s.warnings,
 	}
 	for _, r := range s.rows {
 		doc.Items = append(doc.Items, r.dto)

@@ -98,13 +98,13 @@ func (e *cliEnv) runProjects(args []string) int {
 		fmt.Fprintln(e.stderr, "dscan:", printable(err.Error()))
 		return exitError
 	}
-	excludes, warning, err := e.excludes(fs, scope, root, mode.yes)
+	excludes, warning, warnings, err := e.excludes(fs, scope, root, mode.yes)
 	if err != nil {
 		fmt.Fprintln(e.stderr, "dscan:", printable(err.Error()))
 		return exitError
 	}
 	res := e.scanProjects(root, excludes, kinds, minAge)
-	res.warning = warning
+	res.warning, res.warnings = warning, warnings
 	if mode.yes {
 		res.guard = e.yesGuard(root, minAge)
 	}

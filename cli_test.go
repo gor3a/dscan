@@ -980,3 +980,32 @@ func TestHelpPrintsNoPanic(t *testing.T) {
 		t.Errorf("code=%d stderr=%q", code, c.errOut.String())
 	}
 }
+
+// A script reading --json does not see stderr: what weakens the excludes must
+// be in the document.
+func TestJSONCarriesTheExcludeWarnings(t *testing.T) {
+	for _, cmd := range [][]string{nil, {"projects", "w"}, {"toolchains"}} {
+		c := newTestCLI(t)
+		mkfile(t, filepath.Join(c.home, "w", "f"), 1)
+		run := func(args ...string) []string {
+			t.Helper()
+			c.out.Reset()
+			if code := c.run(append(append(append([]string{}, cmd...), "--json"), args...)); code != exitOK {
+				t.Fatalf("%q %q: code=%d stderr=%q", cmd, args, code, c.errOut.String())
+			}
+			return c.jsonOut(t).Warnings
+		}
+		if got := run(); got != nil || strings.Contains(c.out.String(), "warnings") {
+			t.Errorf("%q: nothing to warn about, got %q", cmd, got)
+		}
+		if got := run("--exclude", "gone", "--exclude", "w", "--exclude", "lost"); len(got) != 2 ||
+			!strings.HasPrefix(got[0], `--exclude "gone": `) || !strings.HasPrefix(got[1], `--exclude "lost": `) {
+			t.Errorf("%q: missing --exclude: %q", cmd, got)
+		}
+		writeDesktopSettings(t, c.home, `{"excludes":`)
+		if got := run("--exclude", "gone"); len(got) != 2 ||
+			!strings.HasPrefix(got[0], "excluded folders unknown, protected folders may be listed: ") || !strings.HasPrefix(got[1], `--exclude "gone": `) {
+			t.Errorf("%q: malformed settings: %q", cmd, got)
+		}
+	}
+}
