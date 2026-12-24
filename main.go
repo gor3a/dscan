@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
 	"time"
 
@@ -229,53 +230,118 @@ func notifyPlan(settingsPath string, settingsGiven, noSettings, autoClean bool) 
 	return ex, autoClean
 }
 
-// runNotify scans caches, optionally cleans the SAFE selection, and posts a
-// desktop notification. Used by the scheduled background job (`dscan notify`).
-func runNotify(autoClean bool, settingsPath string, settingsGiven, noSettings bool) {
-	home, _ := os.UserHomeDir()
-	requested := autoClean
-	excludes, autoClean := notifyPlan(settingsPath, settingsGiven, noSettings, autoClean)
-	skipped := requested && !autoClean
-	items := engine.ScanAll(runtime.GOOS, home, false, nil, nil, excludes)
-	var reclaimable int64
-	for _, it := range items {
-		if it.Tier == rules.Safe && it.Path != "" && it.EffectiveMethod() == rules.Remove {
-			reclaimable += it.Bytes
-		}
-	}
-	var freed int64
-	if autoClean {
-		freed = clean.Run(engine.AutoSafeSelection(items), clean.Options{}).FreedBytes
-	}
-	notify.Notify("dscan", notifyMessage(reclaimable, autoClean, freed, skipped))
+const regrowthFloor = 100 << 20 // 100 MiB — smaller regrowth is not worth a sentence
+
+// sized is a name and a size, for "npm cache 1.4GB" lists in notifications.
+type sized struct {
+	label string
+	bytes int64
 }
 
-// notifyMessage builds the notification text; "" means stay silent. skipped
-// means auto-clean was requested but the fail-safe disabled it, which is always
-// worth telling the user.
-func notifyMessage(reclaimable int64, cleaned bool, freed int64, skipped bool) string {
-	if skipped {
+// notifyFacts is everything the scheduled notification can talk about.
+type notifyFacts struct {
+	reclaimable int64   // SAFE bytes found by this scan
+	cleaned     bool    // the job ran with --clean
+	freed       int64   // bytes the auto-clean freed
+	biggest     []sized // SAFE items found, or (when cleaned) the items freed
+	regrown     int64   // bytes that grew back since they were last cleaned
+	regrownTop  []sized
+	skipped     bool // auto-clean was asked for but the settings could not be read
+}
+
+// topSized names the n largest entries: "a 1.4GB, b 1.1GB and 5 more".
+func topSized(list []sized, n int) string {
+	list = append([]sized(nil), list...)
+	sort.SliceStable(list, func(i, j int) bool { return list[i].bytes > list[j].bytes })
+	var parts []string
+	for i, s := range list {
+		if i == n {
+			break
+		}
+		parts = append(parts, s.label+" "+humized(s.bytes))
+	}
+	out := strings.Join(parts, ", ")
+	if extra := len(list) - n; extra > 0 {
+		out += fmt.Sprintf(" and %d more", extra)
+	}
+	return out
+}
+
+// notifyRun does the scheduled job's work: scan, snapshot, optionally clean the
+// SAFE selection and record it, and gather what the notification can say. now is
+// taken before the scan starts.
+func notifyRun(autoClean bool, excludes []string, hist *history.Store, home string, now time.Time) notifyFacts {
+	items := engine.ScanAll(runtime.GOOS, home, false, nil, nil, excludes)
+	sc := recordScan(hist, items, "scheduled", home, now)
+	safe := engine.AutoSafeSelection(items)
+	f := notifyFacts{reclaimable: sc.Reclaimable}
+	if autoClean {
+		res := clean.Run(safe, clean.Options{})
+		recordClean(hist, res, "scheduled", false, now)
+		f.cleaned, f.freed = true, res.FreedBytes
+		for _, a := range res.Actions {
+			if a.Err == nil {
+				f.biggest = append(f.biggest, sized{a.Item.Label, a.Item.Bytes})
+			}
+		}
+		return f
+	}
+	for _, it := range safe {
+		f.biggest = append(f.biggest, sized{it.Label, it.Bytes})
+	}
+	cleans, _ := hist.Load()
+	rg := history.Regrowth(cleans, []history.Scan{sc}) // against the scan we just did
+	f.regrown = rg.Bytes
+	for _, it := range rg.Items {
+		f.regrownTop = append(f.regrownTop, sized{it.Label, it.Bytes})
+	}
+	return f
+}
+
+// runNotify is the scheduled background job
+// (`dscan notify [--clean] [--settings <path>] [--no-settings]`).
+func runNotify(autoClean bool, settingsPath string, settingsGiven, noSettings bool, hist *history.Store) {
+	home, _ := os.UserHomeDir()
+	excludes, allowed := notifyPlan(settingsPath, settingsGiven, noSettings, autoClean)
+	f := notifyRun(allowed, excludes, hist, home, time.Now())
+	f.skipped = autoClean && !allowed
+	notify.Notify("dscan", notifyMessage(f))
+}
+
+// notifyMessage turns the facts into one short notification body, or "" when
+// there is nothing worth interrupting for. A skipped auto-clean is always worth
+// it, but names nothing: the excludes are unknown.
+func notifyMessage(f notifyFacts) string {
+	detail := func(prefix string, list []sized) string {
+		if names := topSized(list, 2); names != "" {
+			return prefix + names + "."
+		}
+		return "."
+	}
+	switch {
+	case f.skipped:
 		msg := "Auto-clean skipped: settings could not be read."
-		if reclaimable >= notifyThreshold {
-			msg = humized(reclaimable) + " can be freed. " + msg
+		if f.reclaimable >= notifyThreshold {
+			msg = humized(f.reclaimable) + " can be freed. " + msg
 		}
 		return msg
-	}
-	if cleaned {
-		if freed <= 0 {
-			return ""
-		}
-		return "Freed " + humized(freed) + "."
-	}
-	if reclaimable < notifyThreshold {
+	case f.cleaned && f.freed <= 0:
 		return ""
+	case f.cleaned:
+		return "Freed " + humized(f.freed) + detail(": ", f.biggest)
+	case f.reclaimable < notifyThreshold:
+		return ""
+	case f.regrown >= regrowthFloor && len(f.regrownTop) > 0:
+		return humized(f.reclaimable) + " can be freed. " + humized(f.regrown) +
+			" grew back since you last cleaned" + detail(": ", f.regrownTop)
+	default:
+		return humized(f.reclaimable) + " can be freed" + detail(". Biggest: ", f.biggest)
 	}
-	return humized(reclaimable) + " can be freed."
 }
 
 // runNotifyArgs parses `dscan notify ...`. Anything it does not understand may
 // have been meant to protect folders, so it never auto-cleans then.
-func runNotifyArgs(args []string) {
+func runNotifyArgs(args []string, hist *history.Store) {
 	fs := flag.NewFlagSet("notify", flag.ContinueOnError)
 	fs.SetOutput(io.Discard) // the error is printed below
 	autoClean := fs.Bool("clean", false, "")
@@ -293,10 +359,10 @@ func runNotifyArgs(args []string) {
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "dscan notify: bad arguments, skipping auto-clean:", err)
-		notify.Notify("dscan", notifyMessage(0, false, 0, true))
+		notify.Notify("dscan", notifyMessage(notifyFacts{skipped: true}))
 		return
 	}
-	runNotify(*autoClean, *settings, given, *noSettings)
+	runNotify(*autoClean, *settings, given, *noSettings, hist)
 }
 
 // runYes is the non-interactive mode: clean the regenerable SAFE items. It
@@ -330,7 +396,7 @@ func main() {
 	}
 
 	if isNotifyMode(os.Args) {
-		runNotifyArgs(os.Args)
+		runNotifyArgs(os.Args, hist)
 		return
 	}
 

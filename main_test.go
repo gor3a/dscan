@@ -118,41 +118,127 @@ func TestEndToEndScanAndClean(t *testing.T) {
 	}
 }
 
-func TestNotifyMessage(t *testing.T) {
-	if got := notifyMessage(0, false, 0, false); got != "" {
-		t.Errorf("below threshold should be empty, got %q", got)
+func TestTopSized(t *testing.T) {
+	list := []sized{{"b", 2 << 30}, {"a", 5 << 30}, {"c", 1 << 30}}
+	if got := topSized(list, 2); got != "a 5.0GB, b 2.0GB and 1 more" {
+		t.Errorf("got %q", got)
 	}
-	if got := notifyMessage(600<<20, false, 0, false); !strings.Contains(got, "can be freed") {
-		t.Errorf("over threshold should mention reclaimable, got %q", got)
+	if got := topSized(list[:2], 2); got != "a 5.0GB, b 2.0GB" {
+		t.Errorf("no 'more' when everything is named, got %q", got)
 	}
-	if got := notifyMessage(600<<20, true, 700<<20, false); !strings.Contains(got, "Freed") {
-		t.Errorf("cleaned should report freed, got %q", got)
-	}
-	if got := notifyMessage(600<<20, true, 0, false); got != "" {
-		t.Errorf("cleaned-but-freed-nothing should be empty, got %q", got)
-	}
-	const skip = "Auto-clean skipped: settings could not be read."
-	if got := notifyMessage(0, false, 0, true); got != skip {
-		t.Errorf("skipped below threshold should still notify, got %q", got)
-	}
-	got := notifyMessage(600<<20, false, 0, true)
-	if !strings.Contains(got, "can be freed") || !strings.HasSuffix(got, skip) {
-		t.Errorf("skipped over threshold should add reclaimable text, got %q", got)
+	if got := topSized(nil, 2); got != "" {
+		t.Errorf("empty list should be empty, got %q", got)
 	}
 }
 
-func TestRunNotifyClean(t *testing.T) {
+func TestNotifyMessage(t *testing.T) {
+	big := []sized{{"Gradle caches", 2 << 30}, {"npm cache", 1 << 30}, {"pip cache", 1 << 20}}
+	cases := []struct {
+		name string
+		f    notifyFacts
+		want string
+	}{
+		{"below threshold says nothing", notifyFacts{reclaimable: 100 << 20, biggest: big}, ""},
+		{"notify-only names the biggest", notifyFacts{reclaimable: 4 << 30, biggest: big},
+			"4.0GB can be freed. Biggest: Gradle caches 2.0GB, npm cache 1.0GB and 1 more."},
+		{"regrowth wins over biggest",
+			notifyFacts{reclaimable: 4 << 30, biggest: big, regrown: 3 << 30, regrownTop: []sized{{"npm cache", 1 << 30}, {"Xcode DerivedData", 2 << 30}}},
+			"4.0GB can be freed. 3.0GB grew back since you last cleaned: Xcode DerivedData 2.0GB, npm cache 1.0GB."},
+		{"small regrowth is not news", notifyFacts{reclaimable: 4 << 30, biggest: big[:1], regrown: 5 << 20, regrownTop: []sized{{"npm cache", 5 << 20}}},
+			"4.0GB can be freed. Biggest: Gradle caches 2.0GB."},
+		{"auto-clean reports what it freed", notifyFacts{reclaimable: 4 << 30, cleaned: true, freed: 3 << 30, biggest: big[:2]},
+			"Freed 3.0GB: Gradle caches 2.0GB, npm cache 1.0GB."},
+		{"auto-clean that freed nothing says nothing", notifyFacts{reclaimable: 4 << 30, cleaned: true}, ""},
+		{"no names available", notifyFacts{reclaimable: 4 << 30}, "4.0GB can be freed."},
+		{"skipped auto-clean always says so", notifyFacts{skipped: true},
+			"Auto-clean skipped: settings could not be read."},
+		{"skipped auto-clean names nothing: the excludes are unknown", notifyFacts{reclaimable: 4 << 30, skipped: true, biggest: big, regrown: 3 << 30, regrownTop: big},
+			"4.0GB can be freed. Auto-clean skipped: settings could not be read."},
+	}
+	for _, c := range cases {
+		if got := notifyMessage(c.f); got != c.want {
+			t.Errorf("%s:\n got  %q\n want %q", c.name, got, c.want)
+		}
+	}
+}
+
+func TestNotifyRunRecordsAndReportsRegrowth(t *testing.T) {
 	home := t.TempDir()
-	mkfile(t, filepath.Join(home, ".npm", "blob"), 4000) // SAFE cache
+	npm := filepath.Join(home, ".npm")
+	mkfile(t, filepath.Join(npm, "blob"), 2<<20) // SAFE cache that is back
+	hist := history.Open(t.TempDir())
+	now := time.Unix(50_000, 0)
+	_ = hist.RecordClean(history.Clean{At: 10_000, Source: "desktop", Tab: "cleanup", Freed: 9 << 20, Count: 1,
+		Items: []history.CleanItem{{Path: npm, Label: "npm cache", Bytes: 9 << 20, Method: "remove"}}})
+
+	f := notifyRun(false, nil, hist, home, now)
+
+	if f.cleaned || f.reclaimable != 2<<20 || f.regrown != 2<<20 || len(f.regrownTop) != 1 || f.regrownTop[0].label != "npm cache" {
+		t.Fatalf("facts wrong: %+v", f)
+	}
+	if len(f.biggest) != 1 || f.biggest[0].label != "npm cache" {
+		t.Fatalf("biggest should list the SAFE items: %+v", f.biggest)
+	}
+	_, scans := hist.Load()
+	if len(scans) != 1 || scans[0].Source != "scheduled" || scans[0].At != 50_000 {
+		t.Fatalf("the scheduled scan should leave a snapshot: %+v", scans)
+	}
+	if _, err := os.Stat(npm); err != nil {
+		t.Error("notify without --clean must not delete")
+	}
+}
+
+func TestNotifyRunClean(t *testing.T) {
+	home := t.TempDir()
+	npm := filepath.Join(home, ".npm")
+	mkfile(t, filepath.Join(npm, "blob"), 4000) // SAFE cache
+	t.Setenv("DSCAN_TRASH_DIR", t.TempDir())
+	hist := history.Open(t.TempDir())
+
+	f := notifyRun(true, nil, hist, home, time.Unix(50_000, 0))
+
+	if _, err := os.Stat(npm); !os.IsNotExist(err) {
+		t.Error("notify --clean should remove the SAFE cache")
+	}
+	if !f.cleaned || f.freed != 4000 || len(f.biggest) != 1 || f.biggest[0].label != "npm cache" {
+		t.Fatalf("facts wrong: %+v", f)
+	}
+	cleans, _ := hist.Load()
+	if len(cleans) != 1 || cleans[0].Source != "scheduled" || cleans[0].Freed != 4000 {
+		t.Fatalf("the auto-clean should be recorded: %+v", cleans)
+	}
+}
+
+func TestNotifyRunHonoursExcludes(t *testing.T) {
+	home := t.TempDir()
+	npm := filepath.Join(home, ".npm")
+	mkfile(t, filepath.Join(npm, "blob"), 4000)
+	hist := history.Open(t.TempDir())
+
+	f := notifyRun(true, []string{npm}, hist, home, time.Unix(50_000, 0))
+
+	if _, err := os.Stat(npm); err != nil {
+		t.Error("an excluded folder must survive the auto-clean")
+	}
+	if f.reclaimable != 0 || len(f.biggest) != 0 {
+		t.Errorf("an excluded folder must not be counted or named: %+v", f)
+	}
+	cleans, scans := hist.Load()
+	if len(cleans) != 0 || len(scans) != 1 || len(scans[0].Items) != 0 {
+		t.Errorf("want one empty snapshot and no clean, got %+v and %+v", scans, cleans)
+	}
+}
+
+func TestRunNotifyWithoutHistory(t *testing.T) {
+	home := t.TempDir()
+	mkfile(t, filepath.Join(home, ".npm", "blob"), 4000)
 	t.Setenv("HOME", home)
-	t.Setenv("XDG_CONFIG_HOME", "")
+	t.Setenv("XDG_CONFIG_HOME", "") // on Linux it would point at the real settings.json
 	t.Setenv("DSCAN_NO_NOTIFY", "1")
 	t.Setenv("DSCAN_TRASH_DIR", t.TempDir())
-
-	runNotify(true, "", false, false)
-
+	runNotify(true, "", false, false, nil) // history off: must still work
 	if _, err := os.Stat(filepath.Join(home, ".npm")); !os.IsNotExist(err) {
-		t.Error("notify --clean should remove the SAFE cache")
+		t.Error("notify --clean should remove the SAFE cache with history off")
 	}
 }
 
@@ -265,7 +351,7 @@ func TestRunNotifyHonoursSettings(t *testing.T) {
 			t.Setenv("DSCAN_NO_NOTIFY", "1")
 			t.Setenv("DSCAN_TRASH_DIR", t.TempDir())
 
-			runNotify(true, c.settings(home), true, false)
+			runNotify(true, c.settings(home), true, false, nil)
 
 			if _, err := os.Stat(filepath.Join(home, ".npm", "blob")); err != nil {
 				t.Errorf("auto-clean must not touch it: %v", err)
@@ -284,7 +370,7 @@ func TestRunNotifyCleanSparesItemCoveringExclude(t *testing.T) {
 	t.Setenv("DSCAN_TRASH_DIR", t.TempDir())
 	settings := writeSettings(t, `{"excludes":["`+filepath.Dir(keep)+`"]}`)
 
-	runNotify(true, settings, true, false)
+	runNotify(true, settings, true, false, nil)
 
 	if _, err := os.Stat(keep); err != nil {
 		t.Errorf("excluded folder inside a SAFE item must survive auto-clean: %v", err)
@@ -430,7 +516,7 @@ func TestRunNotifyDefaultSettings(t *testing.T) {
 			home, blob := fixtureHome(t)
 			writeDesktopSettings(t, home, c.settings(home))
 
-			runNotify(true, "", false, c.ignore)
+			runNotify(true, "", false, c.ignore, nil)
 
 			_, err := os.Stat(blob)
 			if cleaned := os.IsNotExist(err); cleaned != c.cleaned {
@@ -475,7 +561,7 @@ func TestRunNotifyArgs(t *testing.T) {
 			home, blob := fixtureHome(t)
 			settings := writeSettings(t, excluding(home))
 
-			runNotifyArgs(append([]string{"dscan", "notify"}, c.args(settings)...))
+			runNotifyArgs(append([]string{"dscan", "notify"}, c.args(settings)...), nil)
 
 			_, err := os.Stat(blob)
 			if cleaned := os.IsNotExist(err); cleaned != c.cleaned {
