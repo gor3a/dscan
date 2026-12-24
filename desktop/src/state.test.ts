@@ -374,10 +374,7 @@ describe('history', () => {
     s = reduce(s, { type: 'event', event: { event: 'item', tab: 'cleanup', item: item('a') } })
     const before = s
     s = reduce(s, { type: 'event', event: { event: 'history', history: summary } })
-    expect(s.history).toEqual(summary)
-    expect(s.tab).toBe('cleanup')
-    expect(s.cleanup).toBe(before.cleanup)
-    expect(s.projects).toBe(before.projects)
+    expect(s).toEqual({ ...before, history: summary })
   })
 
   it('the history view behaves like a tab without a scan slice', () => {
@@ -385,13 +382,20 @@ describe('history', () => {
     expect(s.tab).toBe('history')
     expect(activeTab(s)).toBe(s.cleanup) // harmless placeholder, like schedule
     const cleanup = s.cleanup
+    const history = s.history
     s = reduce(s, { type: 'setSelection', selection: new Set(['x']) })
-    expect(s.cleanup).toBe(cleanup) // must not write a selection into the cleanup slice
+    expect(s.history).toBe(history) // must not write a TabState over the summary
     s = reduce(s, { type: 'stopScan' })
-    expect(s.cleanup).toBe(cleanup)
+    expect(s.history).toBe(history)
     // a clean result that arrives while History is visible and carries no tab
     s = reduce(s, { type: 'event', event: { event: 'cleanResult', freed: 5 } })
     expect(s.result).toEqual({ freed: 5, trashed: 0, errors: [] })
     expect(s.cleanup).toBe(cleanup)
+  })
+
+  it('startScan on a view without a scan slice changes nothing', () => {
+    const s = initialState()
+    expect(reduce(s, { type: 'startScan', tab: 'history' })).toBe(s)
+    expect(reduce(s, { type: 'startScan', tab: 'schedule' })).toBe(s)
   })
 })

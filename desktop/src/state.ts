@@ -1,4 +1,4 @@
-import type { DscanEvent, Disk, ItemDTO, TreeNode, AppDTO, Leftover, PlanItem, GitState, PlanProc, HistorySummary, EventTab } from './lib/protocol'
+import type { DscanEvent, Disk, ItemDTO, TreeNode, AppDTO, Leftover, PlanItem, GitState, PlanProc, HistorySummary } from './lib/protocol'
 import type { Selection } from './lib/selection'
 
 export type Tab = 'cleanup' | 'projects' | 'map' | 'apps' | 'schedule' | 'toolchains' | 'history'
@@ -130,7 +130,7 @@ export function initialState(): State {
 
 // Tabs with no TabState of their own (map and apps have dedicated slices;
 // schedule and history have none).
-function hasNoTabState(tab: Tab | EventTab): tab is 'map' | 'apps' | 'schedule' | 'history' {
+function hasNoTabState(tab: Tab): tab is 'map' | 'apps' | 'schedule' | 'history' {
   return tab === 'map' || tab === 'apps' || tab === 'schedule' || tab === 'history'
 }
 
@@ -142,7 +142,8 @@ export function activeTab(s: State): TabState {
   return hasNoTabState(s.tab) ? s.cleanup : s[s.tab]
 }
 
-function setTabState(s: State, tab: Tab, t: TabState): State {
+// Only the tabs that own a TabState may be written through here.
+function setTabState(s: State, tab: 'cleanup' | 'projects' | 'toolchains', t: TabState): State {
   return { ...s, [tab]: t }
 }
 
@@ -159,6 +160,7 @@ export function reduce(s: State, a: Action): State {
           ...s,
           apps: { ...emptyApps(), hostAppleSilicon: s.apps.hostAppleSilicon, scanning: true },
         }
+      if (hasNoTabState(a.tab)) return s
       return setTabState(
         a.tab === 'projects' ? { ...s, cleanPlan: null } : s,
         a.tab,
