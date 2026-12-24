@@ -900,6 +900,7 @@ func TestHistoryArguments(t *testing.T) {
 		stuck   bool   // the log cannot be removed
 	}{
 		{"--clear --dry-run", "--dry-run", false},
+		{"--json --dry-run", "--dry-run", false},
 		{"--cleer", "--cleer", false},
 		{"--help", "--help", false},
 		{"extra", "extra", false},
@@ -1109,8 +1110,10 @@ func TestModesThatDoNotUseHistoryLeaveItAlone(t *testing.T) {
 		{"foo", false},
 		{"--yes --settings gone.json", false},
 		{"history --cleer", false},
+		{"history --json --clear", false},
 		{"notify --bogus", false},
 		{"history", true}, // proves the check can fail
+		{"history --json", true},
 	} {
 		t.Run(c.args, func(t *testing.T) {
 			home, _ := fixtureHome(t)

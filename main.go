@@ -40,8 +40,6 @@ const notifyThreshold = 500 << 20 // 500 MiB — below this, don't nag
 
 func isNotifyMode(args []string) bool { return len(args) > 1 && args[1] == "notify" }
 
-func isHistoryMode(args []string) bool { return len(args) > 1 && args[1] == "history" }
-
 // openHistory opens the shared history store. Only the modes that use history
 // call it: opening also imports the desktop app's old log.
 func openHistory() *history.Store { return history.Open(history.DefaultDir()) }
@@ -65,8 +63,8 @@ func recordClean(hist *history.Store, res clean.Result, source, tab string, dry 
 	}
 }
 
-// runHistory implements `dscan history [--clear]`. Only a failed clear is an
-// error.
+// runHistory implements the text forms of `dscan history [--clear]`. Only a
+// failed clear is an error.
 func runHistory(w io.Writer, hist *history.Store, wipe bool, now time.Time) error {
 	if hist == nil {
 		fmt.Fprintln(w, "History is off (DSCAN_NO_HISTORY is set, or no config directory was found).")
@@ -109,7 +107,7 @@ func runHistory(w io.Writer, hist *history.Store, wipe bool, now time.Time) erro
 			if i == 10 {
 				break
 			}
-			fmt.Fprintf(w, "  %8s  %-22s cleaned %s, was %s\n", humized(it.Bytes), it.Label, day(it.CleanedAt), humized(it.CleanedBytes))
+			fmt.Fprintf(w, "  %8s  %-22s cleaned %s, was %s\n", humized(it.Bytes), printable(it.Label), day(it.CleanedAt), humized(it.CleanedBytes))
 		}
 	}
 	if len(sum.Recent) > 0 {
@@ -118,7 +116,7 @@ func runHistory(w io.Writer, hist *history.Store, wipe bool, now time.Time) erro
 			if i == 10 {
 				break
 			}
-			fmt.Fprintf(w, "  %s  %-9s  %-10s  %s  %d items\n", day(c.At), c.Source, c.Tab, cleanAmount(c), c.Count)
+			fmt.Fprintf(w, "  %s  %-9s  %-10s  %s  %d items\n", day(c.At), printable(c.Source), printable(c.Tab), cleanAmount(c), c.Count)
 		}
 	}
 	return nil
@@ -435,24 +433,6 @@ func main() {
 
 	if isNotifyMode(os.Args) {
 		runNotifyArgs(os.Args, openHistory)
-		return
-	}
-
-	if isHistoryMode(os.Args) {
-		// Anything but the two documented forms is refused: --clear deletes.
-		wipe := len(os.Args) == 3 && os.Args[2] == "--clear"
-		if len(os.Args) > 2 && !wipe {
-			bad := os.Args[2]
-			if bad == "--clear" {
-				bad = os.Args[3]
-			}
-			fmt.Fprintf(os.Stderr, "dscan: unexpected argument %q\n", bad)
-			os.Exit(2)
-		}
-		if err := runHistory(os.Stdout, openHistory(), wipe, time.Now()); err != nil {
-			fmt.Fprintln(os.Stderr, "dscan:", err)
-			os.Exit(1)
-		}
 		return
 	}
 

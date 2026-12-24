@@ -187,6 +187,12 @@ func resolved(p string) string {
 
 // run dispatches `dscan [command] [flags]` and returns the process exit code.
 func (e *cliEnv) run(args []string) int {
+	if len(args) > 0 {
+		switch args[0] {
+		case "history":
+			return e.runHistoryCommand(args[1:])
+		}
+	}
 	return e.runRoot(args)
 }
 
@@ -297,7 +303,7 @@ func (e *cliEnv) absPaths(ps []string) []string {
 }
 
 func (e *cliEnv) runRoot(args []string) int {
-	fs := e.newFlagSet("dscan", "dscan [flags]")
+	fs := e.newFlagSet("dscan", "dscan [history] [flags]")
 	var mode modeFlags
 	mode.register(fs)
 	var scope scopeFlags
