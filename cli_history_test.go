@@ -29,6 +29,14 @@ func TestHistoryCommand(t *testing.T) {
 	if doc.Schema != 1 || doc.Command != "history" || doc.History == nil || doc.History.Cleans != 1 || doc.History.Freed != 5000 {
 		t.Fatalf("doc = %+v", doc)
 	}
+	// The key names are the contract; decoding into historyReport would follow a rename.
+	var raw map[string]json.RawMessage
+	if err := json.Unmarshal(c.out.Bytes(), &raw); err != nil {
+		t.Fatal(err)
+	}
+	if len(raw) != 3 || string(raw["schema"]) != "1" || string(raw["command"]) != `"history"` || raw["history"] == nil {
+		t.Fatalf("keys = %s", c.out.String())
+	}
 
 	c.out.Reset()
 	if code := c.run([]string{"history", "--clear"}); code != exitOK || !strings.Contains(c.out.String(), "History cleared.") {

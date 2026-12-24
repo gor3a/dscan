@@ -307,7 +307,7 @@ func topSized(list []sized, n int) string {
 // SAFE selection and record it, and gather what the notification can say. now is
 // taken before the scan starts.
 func notifyRun(autoClean bool, excludes []string, hist *history.Store, home string, now time.Time) notifyFacts {
-	items := engine.ScanAll(runtime.GOOS, home, false, nil, nil, excludes)
+	items := protect(engine.ScanAll(runtime.GOOS, home, false, nil, nil, excludes), excludes)
 	sc := newCleanupScan(items, "scheduled", home, now)
 	// Written last: storing takes the history lock, and a stuck holder must not
 	// stall the auto-clean.

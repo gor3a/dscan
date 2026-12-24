@@ -892,3 +892,86 @@ func TestFailuresExitWithAnError(t *testing.T) {
 		}
 	})
 }
+
+// linkIn creates link -> target, with target and link's parent made first.
+func linkIn(t *testing.T, target, link string) {
+	t.Helper()
+	for _, d := range []string{target, filepath.Dir(link)} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Symlink(target, link); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// protect compares both spellings of the item and of the exclude: each of these
+// is only matched after following a symlink.
+func TestProtectFollowsSymlinks(t *testing.T) {
+	t.Run("item resolves into an exclude", func(t *testing.T) {
+		home, ext := t.TempDir(), t.TempDir()
+		mkfile(t, filepath.Join(ext, "up", "cargo", "git", "f"), 1)
+		linkIn(t, filepath.Join(ext, "up", "cargo"), filepath.Join(home, ".cargo"))
+		it := rules.Item{Path: filepath.Join(home, ".cargo", "git"), Tier: rules.Safe}
+		if got := protect([]rules.Item{it}, []string{filepath.Join(ext, "up")}); len(got) != 0 {
+			t.Errorf("want dropped, got %+v", got)
+		}
+	})
+	t.Run("exclude resolves into an item", func(t *testing.T) {
+		home, ext := t.TempDir(), t.TempDir()
+		mkfile(t, filepath.Join(ext, "cargo", "git", "db", "f"), 1)
+		linkIn(t, filepath.Join(ext, "cargo"), filepath.Join(home, ".cargo"))
+		linkIn(t, filepath.Join(ext, "cargo", "git", "db"), filepath.Join(ext, "l"))
+		it := rules.Item{Path: filepath.Join(home, ".cargo", "git"), Tier: rules.Safe}
+		if got := protect([]rules.Item{it}, []string{filepath.Join(ext, "l")}); len(got) != 1 || got[0].Tier != rules.Keep {
+			t.Errorf("want KEEP, got %+v", got)
+		}
+	})
+}
+
+// An exclude whose end cannot be resolved (no permission, or gone) still has its
+// symlinks followed as far as they go.
+func TestExcludeWithUnresolvableTailIsProtected(t *testing.T) {
+	for _, tail := range []string{"a/s/x", "gone/x"} {
+		c := newTestCLI(t)
+		npm := filepath.Join(c.home, ".npm")
+		mkfile(t, filepath.Join(npm, "a", "a", "s", "x", "f"), 4000)
+		mkfile(t, filepath.Join(npm, "blob"), 4000) // readable, so ~/.npm is listed
+		link := filepath.Join(t.TempDir(), "link")
+		linkIn(t, filepath.Join(npm, "a"), link)
+		locked := filepath.Join(npm, "a", "a", "s")
+		if err := os.Chmod(locked, 0); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(locked, 0o755) })
+		f := filepath.Join(t.TempDir(), "s.json")
+		if err := os.WriteFile(f, []byte(`{"excludes":["`+filepath.Join(link, tail)+`"]}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		if code := c.run([]string{"--json", "--settings", f}); code != exitOK {
+			t.Fatalf("%s: code=%d stderr=%q", tail, code, c.errOut.String())
+		}
+		if it, ok := itemByID(c.jsonOut(t), ".npm"); !ok || it.Tier != "KEEP" || it.Selectable {
+			t.Errorf("%s: ~/.npm = %+v ok=%v, want KEEP", tail, it, ok)
+		}
+	}
+}
+
+func TestUnknownExcludesWarningSanitisesThePath(t *testing.T) {
+	c := newTestCLI(t)
+	if code := c.run([]string{"--json", "--settings", filepath.Join(c.home, "gone\x1b[2J.json")}); code != exitOK {
+		t.Fatalf("code=%d", code)
+	}
+	if got := c.errOut.String(); !strings.Contains(got, "gone?[2J.json") || strings.Contains(got, "\x1b") {
+		t.Errorf("stderr = %q", got)
+	}
+}
+
+// Printing the defaults calls String on zero values of the flag types.
+func TestHelpPrintsNoPanic(t *testing.T) {
+	c := newTestCLI(t)
+	if code := c.run([]string{"--help"}); code != exitOK || strings.Contains(c.errOut.String(), "panic") {
+		t.Errorf("code=%d stderr=%q", code, c.errOut.String())
+	}
+}

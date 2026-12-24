@@ -81,6 +81,14 @@ func (l *stringList) Set(v string) error {
 // leading ~ (another user's home) is refused: it would protect nothing.
 type excludeList struct{ *stringList }
 
+// String is also called on a zero value, when the flag defaults are printed.
+func (l excludeList) String() string {
+	if l.stringList == nil {
+		return ""
+	}
+	return l.stringList.String()
+}
+
 func (l excludeList) Set(v string) error {
 	if strings.HasPrefix(v, "~") && !underHome(v) {
 		return errors.New("only ~ and ~/... are expanded; write the full path")
@@ -143,7 +151,7 @@ func (e *cliEnv) excludes(fs *flag.FlagSet, s scopeFlags, dir string, yes bool) 
 		if yes {
 			return nil, "", fmt.Errorf("excluded folders unknown, refusing to clean (fix the settings file or pass --no-settings): %w", err)
 		}
-		warning = "WARNING: excluded folders unknown, protected folders may be listed: " + err.Error()
+		warning = printable("WARNING: excluded folders unknown, protected folders may be listed: " + err.Error())
 		fmt.Fprintln(e.stderr, "dscan:", warning)
 	}
 	extra := e.absPaths(s.exclude)
@@ -230,12 +238,19 @@ next:
 	return out
 }
 
-// resolved follows symlinks when it can.
+// resolved follows symlinks as far as it can: the longest leading part of p that
+// can be resolved is, and the rest (missing, or not permitted) is joined back.
 func resolved(p string) string {
-	if r, err := filepath.EvalSymlinks(p); err == nil {
-		return r
+	rest := ""
+	for a := p; ; a = filepath.Dir(a) {
+		if r, err := filepath.EvalSymlinks(a); err == nil {
+			return filepath.Join(r, rest)
+		}
+		if a == filepath.Dir(a) {
+			return p
+		}
+		rest = filepath.Join(filepath.Base(a), rest)
 	}
-	return p
 }
 
 // run dispatches `dscan [command] [flags]` and returns the process exit code.

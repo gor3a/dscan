@@ -1156,3 +1156,29 @@ func TestRunHistoryClearFailure(t *testing.T) {
 		t.Errorf("want an error and no confirmation, got %v, %q", err, out.String())
 	}
 }
+
+// An exclude spelled as the real folder behind a symlinked ~/.cargo matches no
+// scanned path string; the scheduled clean must not delete it or count it.
+func TestScheduledCleanSparesExcludeBehindSymlink(t *testing.T) {
+	for _, clean := range []bool{false, true} {
+		home := t.TempDir()
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_CONFIG_HOME", "")
+		t.Setenv("DSCAN_TRASH_DIR", t.TempDir())
+		t.Setenv("DSCAN_NO_NOTIFY", "1")
+		ext := linkedCargo(t, home) // also makes a 4000 byte ~/.npm, to be cleaned
+		writeDesktopSettings(t, home, `{"excludes":["`+ext+`"]}`)
+
+		f := scheduledFacts(clean, "", false, false, nil)
+
+		if !exists(filepath.Join(ext, "git", "db", "blob")) {
+			t.Errorf("clean=%v: deleted a file in an excluded folder", clean)
+		}
+		if f.reclaimable != 4000 || len(f.biggest) != 1 {
+			t.Errorf("clean=%v: reclaimable=%d names=%+v, want ~/.npm only", clean, f.reclaimable, f.biggest)
+		}
+		if clean && (f.freed != 4000 || exists(filepath.Join(home, ".npm", "blob"))) {
+			t.Errorf("the unrelated SAFE item must still be cleaned, freed=%d", f.freed)
+		}
+	}
+}
