@@ -4,6 +4,7 @@ import {
   ipcMain,
   dialog,
   shell,
+  screen,
   Menu,
   type MenuItemConstructorOptions,
   type WebContents,
@@ -155,6 +156,13 @@ function createWindow() {
   // the scan has settled, then exits. Used to regenerate the README screenshot.
   if (process.env.DSCAN_SHOT) {
     win.webContents.once('did-finish-load', async () => {
+      // README images are always 2x. On a 1x display, double the window and
+      // zoom the page instead, which renders the same layout at 2x.
+      if (screen.getDisplayMatching(win!.getBounds()).scaleFactor < 2) {
+        const [w, h] = win!.getSize()
+        win!.setSize(w * 2, h * 2)
+        win!.webContents.setZoomFactor(2)
+      }
       await new Promise((r) => setTimeout(r, 3000))
       // Optionally switch to a named tab (e.g. DSCAN_SHOT_TAB=Projects) and let
       // its scan stream before capturing.
