@@ -47,7 +47,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   toolchains` takes `--toolchain`. The projects confirm screen warns about
   uncommitted git changes and running programs that are using the files.
   `dscan projects FOLDER --yes` deletes build artifacts permanently; preview it
-  with `--dry-run`.
+  with `--yes --dry-run --json`.
 - **`--json`.** `dscan`, `dscan projects` and `dscan toolchains` print one JSON
   document with the scanned items, their tiers and sizes; with `--yes` it also
   reports what was cleaned and what was skipped and why. `dscan history --json`
@@ -75,9 +75,10 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   launch.
 - `--yes` means the same on the new commands: SAFE items only. `dscan toolchains
   --yes` therefore cleans nothing. `dscan projects --yes` needs a named folder,
-  refuses a home folder, and skips artifacts that are in use, tracked by git,
-  part of an installed program, without a project file, or (with `--older-than`)
-  in a recently changed project.
+  refuses a home folder, and skips artifacts that are in use, hold git-tracked
+  files or a repository, sit under a dot folder, `Library`, an app bundle or a
+  dependency tree, have no project file, or (with `--older-than`) belong to a
+  recently changed project. These can still be cleaned from the checklist.
 - `dscan` now exits with status 1 when a clean action fails.
 - Without a terminal, `dscan` prints a listing instead of trying to open the
   checklist.

@@ -122,7 +122,7 @@ include a folder you excluded afterwards.
 ```
 dscan projects ~/work
 dscan projects ~/work --kind node_modules --older-than 30d
-dscan projects ~/work --yes --dry-run    # what --yes would delete
+dscan projects ~/work --yes --dry-run --json    # what --yes would delete and skip
 ```
 
 It finds folders named `node_modules`, `.next`, `.nuxt`, `.svelte-kit`,
@@ -133,11 +133,15 @@ only the kinds you name.
 `--older-than` takes `30d`, `2w` or `36h` (`m` means minutes, and anything under
 `1h` is refused). Age is taken from the newest modification time among the items
 directly inside the folder that holds the artifact, not counting build output.
-With `--yes`, a project is also skipped if any of its source files changed
-within that time, or if that cannot be checked.
+With `--yes`, one source file changed within that time, at any depth, keeps the
+whole project, as does a check that cannot be completed. `.DS_Store`,
+`Thumbs.db` and `desktop.ini` do not count in that deeper check. It does not
+look inside `.git`, so commits alone may not count.
 
 **`dscan projects FOLDER --yes` deletes build artifacts permanently; they do not
-go to the Trash. Run it with `--dry-run` first.** It refuses to run when:
+go to the Trash. Run it with `--dry-run --yes` first.** Add `--json` to list
+what would be deleted (`clean.cleaned`) as well as what would be skipped
+(`clean.skipped`); the plain output names only some of the skips. It refuses to run when:
 
 - no folder is named;
 - the folder is your home folder or another user's, or contains one;
@@ -145,17 +149,35 @@ go to the Trash. Run it with `--dry-run` first.** It refuses to run when:
 
 It skips artifacts that:
 
-- are inside `~/Library`, a dot folder directly in a home folder, or a `.app`;
+- are under a dot folder or `Library` directly in a home folder (`Library`
+  includes iCloud Drive's `~/Library/Mobile Documents`), or inside an app bundle
+  (`.app`);
+- are inside a dependency or vendored tree below the folder you name (`vendor`,
+  `site-packages`, `bower_components`, `Pods`, `Carthage`) or a packaged app's
+  `resources/app`;
 - have no project file beside them (`package.json` for the JavaScript kinds,
   a Gradle build or settings file for `.gradle`; `__pycache__` needs none);
-- contain files tracked by git or are a git repository themselves (or git cannot
-  check);
+- contain files tracked by git, are a git repository, hold one directly inside
+  them or inside a package scope (`@org/name`), or are in a repository where git
+  cannot check them (or cannot be searched for one);
 - are in use: a running process of yours has its working directory or an open
   file inside the artifact. A server started from the project root may not count.
 
-If the process check cannot run or times out, `--yes` still cleans and says so.
-Uncommitted changes elsewhere in the project only produce a warning, printed
-after the clean.
+Skipped artifacts are still listed, and you can clean them from the checklist
+(`dscan projects <folder>`). The summary line counts the ones held back as
+skipped.
+
+The process check uses `lsof`. If it is missing, fails or times out, `--yes`
+still cleans and says so. Uncommitted changes elsewhere in the project only
+produce a warning, printed after the clean.
+
+`--yes` does **not** protect:
+
+- files you made by hand inside `build`, `dist` or `out` and never added to git;
+- output tracked by Mercurial or Subversion;
+- a git repository deeper inside an artifact than described above;
+- an artifact used by a process whose working directory is the project root,
+  with nothing open inside the artifact.
 
 ### Toolchains
 
@@ -200,8 +222,8 @@ same shape the desktop app uses, and `--yes` adds a `clean` object. Each entry i
 | `keep` | protected |
 | `command` | would run a tool command |
 | `in-use` | a running process is using the artifact |
-| `tracked` | git tracks files in it, it is a repository, or git could not check |
-| `not-a-project` | part of an installed program, or no project file beside it |
+| `tracked` | git tracks files in it, it is or holds a repository, or that could not be checked |
+| `not-a-project` | under a dot folder, `Library` or an app bundle, inside a dependency or packaged app, or no project file beside it |
 | `recent` | the project changed within `--older-than`, or that could not be checked |
 
 Exit codes:
@@ -231,13 +253,17 @@ go build -o ~/.local/bin/dscan .   # ensure ~/.local/bin is on your PATH
 ## Safety
 
 - SAFE (caches, build output) → hard-deleted (regenerates on next use).
-- REVIEW (user data) → moved to the OS Trash, recoverable:
+- REVIEW (user data) → moved to the OS Trash, recoverable (rows removed by a
+  tool command are the exception, see below):
   - macOS: via Finder, so items get "Put Back" support.
   - Linux: via `gio trash`, or the XDG trash spec (`~/.local/share/Trash`
     with `.trashinfo` records) when `gio` is unavailable.
   - Trashing never overwrites an existing trashed item and works across
     filesystems (copy + remove fallback).
 - KEEP (browser/messaging/SSH) → shown but never selectable.
+- Rows removed by a tool command do not go to the Trash and are permanent:
+  iOS simulator runtimes (REVIEW, via `simctl`) and cleanups such as
+  `brew cleanup -s` (SAFE).
 - In the app and the checklist, a confirm screen summarizes what will be cleaned
   before anything is touched (`--yes` has none). For projects it also warns about
   uncommitted git changes and running programs that are using the files.
