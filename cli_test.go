@@ -518,3 +518,142 @@ func TestExcludeThatCannotBeResolvedIsRefused(t *testing.T) {
 		t.Fatal("cleaned a folder the user tried to exclude")
 	}
 }
+
+// An unset shell variable leaves a value flag next to the following flag
+// (`--exclude $UNSET --dry-run`). Taking that flag as the value would turn a
+// preview into a real clean.
+func TestValueFlagDoesNotSwallowTheNextFlag(t *testing.T) {
+	for _, args := range [][]string{
+		{"--yes", "--exclude", "--dry-run"},
+		{"--yes", "-exclude", "-dry-run"},
+		{"--yes", "--exclude", "Movies", "--exclude", "--dry-run"},
+		{"--yes", "--exclude", "--"},
+		{"--settings", "--yes"},
+		{"--yes", "--settings", "--no-settings"},
+		{"--yes", "-"}, // a folder argument that starts with a dash
+	} {
+		c := newTestCLI(t)
+		c.hist = history.Open(t.TempDir())
+		scans := 0 // a command reads the clock only when it starts to scan
+		c.now = func() time.Time { scans++; return time.Now() }
+		mkfile(t, filepath.Join(c.home, ".npm", "blob"), 4000)
+		if code := c.run(args); code != exitUsage {
+			t.Errorf("%v: code=%d stderr=%q", args, code, c.errOut.String())
+		}
+		if scans != 0 || c.opened != 0 || c.out.Len() != 0 || !exists(filepath.Join(c.home, ".npm", "blob")) {
+			t.Errorf("%v: scans=%d opened=%d stdout=%q", args, scans, c.opened, c.out.String())
+		}
+	}
+	c := newTestCLI(t)
+	c.run([]string{"--yes", "--exclude", "--dry-run"})
+	for _, want := range []string{"--exclude", `"--dry-run"`, "--exclude=--dry-run"} {
+		if !strings.Contains(c.errOut.String(), want) {
+			t.Errorf("message is missing %s: %q", want, c.errOut.String())
+		}
+	}
+}
+
+// The rule holds for every flag that takes a value, the = form stays open, and
+// only what follows -- may be a positional that starts with a dash.
+func TestParseArgsDashValues(t *testing.T) {
+	newSet := func() (*flag.FlagSet, *stringList, *stringList, *bool) {
+		fs := flag.NewFlagSet("x", flag.ContinueOnError)
+		fs.SetOutput(io.Discard)
+		var kinds, tools stringList
+		fs.Var(&kinds, "kind", "")
+		fs.Var(&tools, "toolchain", "")
+		fs.String("older-than", "", "")
+		return fs, &kinds, &tools, fs.Bool("yes", false, "")
+	}
+	for _, args := range [][]string{
+		{"--kind", "--yes"},
+		{"--toolchain", "-x"},
+		{"--older-than", "--yes"},
+		{"--kind", "a", "--kind", "--yes"},
+		{"dir", "--toolchain", "--yes"},
+		{"-"},
+	} {
+		fs, _, _, _ := newSet()
+		if _, err := parseArgs(fs, args); err == nil {
+			t.Errorf("%v: want an error", args)
+		}
+	}
+	fs, kinds, tools, yes := newSet()
+	pos, err := parseArgs(fs, []string{"--kind=-a", "--toolchain=--b", "--yes", "--", "-dir", "--yes=false"})
+	if err != nil || strings.Join(*kinds, ",") != "-a" || strings.Join(*tools, ",") != "--b" || !*yes {
+		t.Fatalf("err=%v kinds=%v tools=%v yes=%v", err, *kinds, *tools, *yes)
+	}
+	if strings.Join(pos, " ") != "-dir --yes=false" {
+		t.Errorf("pos = %v", pos)
+	}
+}
+
+func TestDashValueWithEqualsIsAccepted(t *testing.T) {
+	c := newTestCLI(t)
+	mkfile(t, filepath.Join(c.home, "-odd", "f"), 4000)
+	mkfile(t, filepath.Join(c.home, ".npm", "blob"), 4000)
+	if code := c.run([]string{"--json", "--exclude=-odd"}); code != exitOK {
+		t.Fatalf("code=%d stderr=%s", code, c.errOut.String())
+	}
+	if _, ok := itemByID(c.jsonOut(t), "-odd"); ok {
+		t.Error("-odd should be excluded")
+	}
+
+	// --settings=-file names a real file in the working directory.
+	t.Chdir(c.home)
+	if err := os.WriteFile("-s.json", []byte(excluding(c.home)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	c.out.Reset()
+	if code := c.run([]string{"--json", "--settings=-s.json"}); code != exitOK || c.errOut.Len() != 0 {
+		t.Fatalf("code=%d stderr=%s", code, c.errOut.String())
+	}
+	if _, ok := itemByID(c.jsonOut(t), ".npm"); ok {
+		t.Error("the excludes of -s.json should apply")
+	}
+}
+
+func TestTildeExcludes(t *testing.T) {
+	for _, v := range []string{"~/.npm", "~"} {
+		c := newTestCLI(t)
+		mkfile(t, filepath.Join(c.home, ".npm", "blob"), 4000)
+		if code := c.run([]string{"--yes", "--exclude=" + v}); code != exitOK || !exists(filepath.Join(c.home, ".npm", "blob")) {
+			t.Errorf("%s: must protect the folder under HOME, code=%d stderr=%q", v, code, c.errOut.String())
+		}
+	}
+	for _, args := range [][]string{
+		{"--yes", "--exclude", "~otheruser/x"},
+		{"--yes", "--exclude=~otheruser"},
+		{"--json", "--exclude", "~+/x"},
+	} {
+		c := newTestCLI(t)
+		mkfile(t, filepath.Join(c.home, ".npm", "blob"), 4000)
+		if code := c.run(args); code != exitUsage || c.out.Len() != 0 || !exists(filepath.Join(c.home, ".npm")) {
+			t.Errorf("%v: code=%d stdout=%q", args, code, c.out.String())
+		}
+	}
+	// With no home there is nothing to expand ~ to: "~/x" must not become "/x".
+	c := newTestCLI(t)
+	c.home = ""
+	if code := c.run([]string{"--json", "--exclude", "~/x"}); code != exitError || c.out.Len() != 0 {
+		t.Errorf("unknown home: code=%d stdout=%q", code, c.out.String())
+	}
+}
+
+func TestListingSanitisesNames(t *testing.T) {
+	const name = "a\x1b[2J\nb\u202ec"
+	var out bytes.Buffer
+	it := rules.Item{Label: name, Path: "/x/" + name, Tier: rules.Safe}
+	s := scanResult{rows: []row{{item: it, dto: serve.ToDTO(it), label: it.Label}}}
+	catalogText(&out, s)
+	line, rest, _ := strings.Cut(out.String(), "\n")
+	if want := "a?[2J?b?c  /x/a?[2J?b?c"; !strings.Contains(line, want) || !strings.HasPrefix(rest, "\n1 item ") {
+		t.Errorf("listing = %q", out.String())
+	}
+
+	c := newTestCLI(t) // --json stays exact
+	c.writeJSON(s, nil)
+	if doc := c.jsonOut(t); doc.Items[0].Label != name {
+		t.Errorf("json label = %q", doc.Items[0].Label)
+	}
+}

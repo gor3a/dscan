@@ -77,6 +77,20 @@ func (l *stringList) Set(v string) error {
 	return nil
 }
 
+// excludeList is --exclude. Only "~" and "~/..." are expanded, so any other
+// leading ~ (another user's home) is refused: it would protect nothing.
+type excludeList struct{ *stringList }
+
+func (l excludeList) Set(v string) error {
+	if strings.HasPrefix(v, "~") && !underHome(v) {
+		return errors.New("only ~ and ~/... are expanded; write the full path")
+	}
+	return l.stringList.Set(v)
+}
+
+// underHome reports a path written relative to the home folder.
+func underHome(p string) bool { return p == "~" || strings.HasPrefix(p, "~/") }
+
 // scopeFlags choose the folders a scan must leave alone. Every scan command has
 // them, so a folder protected in the desktop app is protected everywhere.
 type scopeFlags struct {
@@ -86,7 +100,7 @@ type scopeFlags struct {
 }
 
 func (s *scopeFlags) register(fs *flag.FlagSet) {
-	fs.Var(&s.exclude, "exclude", "`folder` to skip (repeatable)")
+	fs.Var(excludeList{&s.exclude}, "exclude", "`folder` to skip (repeatable)")
 	fs.StringVar(&s.settings, "settings", "", "`path` to a desktop app settings.json whose excluded folders are never scanned or cleaned (default: the desktop app's own file, if present)")
 	fs.BoolVar(&s.noSettings, "no-settings", false, "ignore the desktop app's settings file and its excluded folders")
 }
@@ -98,7 +112,13 @@ func (s *scopeFlags) register(fs *flag.FlagSet) {
 func (e *cliEnv) excludes(fs *flag.FlagSet, s scopeFlags, dir string, yes bool) (ex []string, warning string, err error) {
 	given := false
 	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "settings" })
-	saved, err := cliExcludes(e.home, s.settings, given, s.noSettings)
+	// A leading dash can only have come from --settings=-file, a real file name;
+	// cliExcludes would read it as a swallowed flag.
+	path := s.settings
+	if strings.HasPrefix(path, "-") {
+		path = e.absPath(path)
+	}
+	saved, err := cliExcludes(e.home, path, given, s.noSettings)
 	if err != nil {
 		if yes && errors.Is(err, errNoHome) {
 			return nil, "", fmt.Errorf("refusing to clean: %w", err)
@@ -111,9 +131,10 @@ func (e *cliEnv) excludes(fs *flag.FlagSet, s scopeFlags, dir string, yes bool) 
 	}
 	extra := e.absPaths(s.exclude)
 	for i, p := range extra {
-		// No working directory: the path would silently protect nothing.
-		if !filepath.IsAbs(p) {
-			return nil, "", fmt.Errorf("cannot resolve --exclude %q: working directory unknown", s.exclude[i])
+		// No home or working directory to resolve against: the path would
+		// silently protect nothing ("~/x" must not become "/x").
+		if !filepath.IsAbs(p) || underHome(s.exclude[i]) && !filepath.IsAbs(e.home) {
+			return nil, "", fmt.Errorf("cannot resolve --exclude %q: home or working directory unknown", s.exclude[i])
 		}
 	}
 	return excludesUnder(dir, append(saved, extra...)), warning, nil
@@ -181,19 +202,64 @@ func (e *cliEnv) newFlagSet(name, usage string) *flag.FlagSet {
 
 // parseArgs parses flags that may come before or after positional arguments
 // (`dscan projects ~/work --json`); the flag package alone stops at the first
-// positional. It returns the positionals in order.
+// positional. It returns the positionals in order. Everything after -- is a
+// positional; before it, neither a positional nor a separate flag value may
+// start with a dash.
 func parseArgs(fs *flag.FlagSet, args []string) ([]string, error) {
+	// refuse reports like fs.Parse does: the reason, then the usage.
+	refuse := func(format string, a ...any) ([]string, error) {
+		err := fmt.Errorf(format, a...)
+		fmt.Fprintf(fs.Output(), "%s: %v\n", fs.Name(), err)
+		if fs.Usage != nil {
+			fs.Usage()
+		}
+		return nil, err
+	}
+	var literal []string
+	for i := 0; i < len(args); i++ {
+		if args[i] == "--" {
+			args, literal = args[:i], args[i+1:]
+			break
+		}
+		if !takesNextArg(fs, args[i]) || i+1 == len(args) {
+			continue
+		}
+		// `--exclude $UNSET --dry-run` must not take --dry-run as the folder.
+		if v := args[i+1]; strings.HasPrefix(v, "-") {
+			name := "--" + strings.TrimLeft(args[i], "-")
+			return refuse("%s is followed by %q; if the value really starts with a dash, write %s=%s", name, v, name, v)
+		}
+		i++ // the value
+	}
 	var pos []string
 	for {
 		if err := fs.Parse(args); err != nil {
 			return nil, err
 		}
 		if fs.NArg() == 0 {
-			return pos, nil
+			return append(pos, literal...), nil
+		}
+		if a := fs.Arg(0); strings.HasPrefix(a, "-") {
+			return refuse("unexpected argument %q: put -- before a folder that starts with a dash", a)
 		}
 		pos = append(pos, fs.Arg(0))
 		args = fs.Args()[1:]
 	}
+}
+
+// takesNextArg reports whether arg is a flag of fs whose value is the argument
+// after it.
+func takesNextArg(fs *flag.FlagSet, arg string) bool {
+	name, ok := strings.CutPrefix(arg, "-")
+	if !ok {
+		return false
+	}
+	f := fs.Lookup(strings.TrimPrefix(name, "-")) // nil with "=" in it
+	if f == nil {
+		return false
+	}
+	b, ok := f.Value.(interface{ IsBoolFlag() bool })
+	return !ok || !b.IsBoolFlag()
 }
 
 // usageExit maps a flag parsing error to an exit code: -h/--help is a success.
@@ -213,7 +279,7 @@ func (e *cliEnv) usageError(fs *flag.FlagSet, format string, a ...any) int {
 // absPath resolves p against the environment's working directory. A leading ~
 // is expanded here because shells leave it alone in `--exclude=~/x`.
 func (e *cliEnv) absPath(p string) string {
-	if p == "~" || strings.HasPrefix(p, "~/") {
+	if underHome(p) {
 		p = filepath.Join(e.home, p[1:])
 	}
 	if !filepath.IsAbs(p) {

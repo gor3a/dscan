@@ -60,14 +60,15 @@ func catalogText(w io.Writer, s scanResult) {
 		return
 	}
 	for _, r := range s.rows {
-		fmt.Fprintf(w, "%-6s %9s  %s", r.dto.Tier, humized(r.dto.Bytes), r.label)
+		line := fmt.Sprintf("%-6s %9s  %s", r.dto.Tier, humized(r.dto.Bytes), r.label)
 		if r.dto.Path != "" && r.dto.Path != r.label {
-			fmt.Fprintf(w, "  %s", r.dto.Path)
+			line += "  " + r.dto.Path
 		}
 		if why := r.item.Reason(); why != "" {
-			fmt.Fprintf(w, "  (%s)", why)
+			line += "  (" + why + ")"
 		}
-		fmt.Fprintln(w)
+		// A file name may hold escape sequences or newlines.
+		fmt.Fprintln(w, printable(line))
 	}
 	fmt.Fprintf(w, "\n%s · %s reclaimable (SAFE)\n", count(len(s.rows), "item"), humized(s.reclaimable))
 }
