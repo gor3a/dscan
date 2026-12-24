@@ -157,3 +157,78 @@ func TestServeLeftoversHonoursExcludes(t *testing.T) {
 	}
 	s.finish()
 }
+
+// The GUI sends its current excludes with a delete, so one added since the last
+// scan counts.
+func TestServeDeletionHonoursExcludesOnTheRequest(t *testing.T) {
+	t.Setenv("DSCAN_TRASH_DIR", t.TempDir())
+	home := t.TempDir()
+	real := linked(t, home, "work")
+	blob := filepath.Join(real, "p", "node_modules", "blob")
+	put(t, blob)
+	nm := filepath.Join(home, "work", "p", "node_modules")
+	ex := []string{filepath.Join(real, "p")}
+
+	s := newSession(t, "linux", home)
+	send(t, s, Request{Cmd: "scan", Kind: "projects", Root: filepath.Join(home, "work") + "/", Excludes: []string{}})
+	s.waitCount("scanDone", 1)
+	id := events(t, s, "item")[0].Item.ID
+
+	for i, req := range []Request{
+		{Cmd: "clean", Tab: "projects", IDs: []string{id}, Excludes: ex},
+		{Cmd: "trash", Tab: "map", Path: nm, Excludes: ex},
+		{Cmd: "uninstall", Tab: "apps", Paths: []string{nm}, Excludes: ex},
+	} {
+		send(t, s, req)
+		s.waitCount("cleanResult", i+1)
+		mustExist(t, blob)
+		got := events(t, s, "cleanResult")[i]
+		want := nm
+		if req.Cmd == "clean" {
+			want = id
+		}
+		if len(got.Errors) != 1 || len(got.Failed) != 1 || got.Failed[0] != want {
+			t.Errorf("%s: want a refusal naming %s, got %+v", req.Cmd, want, got)
+		}
+	}
+	s.finish()
+}
+
+func TestServeToolchainsAndLeftoversHonourExcludesOnTheRequest(t *testing.T) {
+	home := t.TempDir()
+	real := linked(t, home, ".nvm")
+	put(t, filepath.Join(real, "versions", "node", "v18.0.0", "blob"))
+
+	s := newSession(t, "linux", home)
+	send(t, s, Request{Cmd: "scan", Kind: "toolchains", Excludes: []string{real}})
+	s.waitCount("scanDone", 1)
+	if n := len(events(t, s, "item")); n != 0 {
+		t.Errorf("offered %d toolchains despite exclude", n)
+	}
+	app := filepath.Join(t.TempDir(), "Foo.app")
+	put(t, filepath.Join(app, "Contents", "Info.plist"))
+	plist := `<?xml version="1.0"?><plist version="1.0"><dict><key>CFBundleIdentifier</key><string>com.acme.foo</string></dict></plist>`
+	if err := os.WriteFile(filepath.Join(app, "Contents", "Info.plist"), []byte(plist), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	support := filepath.Join(home, "Library", "Caches", "com.acme.foo")
+	put(t, filepath.Join(support, "blob"))
+	send(t, s, Request{Cmd: "appLeftovers", Path: app, Excludes: []string{support}})
+	s.waitCount("leftovers", 1)
+	if l := events(t, s, "leftovers")[0].Leftovers; len(l) != 0 {
+		t.Errorf("offered despite exclude: %+v", l)
+	}
+	s.finish()
+}
+
+// A client that sends no excludes at all is not refused.
+func TestServeDeletionWithoutAnyExcludesStillRuns(t *testing.T) {
+	t.Setenv("DSCAN_TRASH_DIR", t.TempDir())
+	home := t.TempDir()
+	f := filepath.Join(home, "f")
+	put(t, f)
+	evs := runOne(t, home, Request{Cmd: "trash", Tab: "map", Path: f})
+	if _, err := os.Stat(f); !os.IsNotExist(err) {
+		t.Errorf("not trashed: %+v", evs)
+	}
+}

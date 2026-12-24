@@ -81,7 +81,7 @@ export type DscanEvent =
   | { event: 'progress'; tab?: EventTab; scanned?: number; phase?: string; bytes?: number; path?: string }
   | { event: 'scanDone'; tab?: EventTab; reclaimable?: number }
   | { event: 'tree'; tab?: EventTab; path?: string; node: TreeNode | null }
-  | { event: 'cleanResult'; tab?: EventTab; freed?: number; trashed?: number; errors?: string[] }
+  | { event: 'cleanResult'; tab?: EventTab; freed?: number; trashed?: number; errors?: string[]; failed?: string[] }
   | {
       event: 'cleanPlan'
       tab?: EventTab
@@ -103,13 +103,13 @@ export type DscanEvent =
 export type Request =
   | { cmd: 'scan'; kind?: 'caches' | 'projects' | 'toolchains'; root?: string; system?: boolean; excludes?: string[] }
   | { cmd: 'map'; root?: string; excludes?: string[] }
-  | { cmd: 'clean'; tab: EventTab; ids: string[]; dryRun?: boolean }
+  | { cmd: 'clean'; tab: EventTab; ids: string[]; dryRun?: boolean; excludes?: string[] }
   | { cmd: 'cleanPlan'; tab: EventTab; ids: string[]; planId: string }
-  | { cmd: 'trash'; tab?: EventTab; path: string }
+  | { cmd: 'trash'; tab?: EventTab; path: string; excludes?: string[] }
   | { cmd: 'cancel'; tab?: EventTab }
   | { cmd: 'apps' }
-  | { cmd: 'appLeftovers'; path: string }
-  | { cmd: 'uninstall'; tab?: EventTab; paths: string[] }
+  | { cmd: 'appLeftovers'; path: string; excludes?: string[] }
+  | { cmd: 'uninstall'; tab?: EventTab; paths: string[]; excludes?: string[] }
 
 export function parseEvent(line: string): DscanEvent {
   return JSON.parse(line) as DscanEvent

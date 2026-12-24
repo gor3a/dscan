@@ -354,3 +354,29 @@ describe('cleanPlan', () => {
     expect(reduce(open(), { type: 'startScan', tab: 'toolchains' }).cleanPlan).not.toBeNull()
   })
 })
+
+describe('refused rows', () => {
+  it('keeps the rows the engine did not delete and drops the rest', () => {
+    let s = initialState()
+    s = reduce(s, { type: 'startScan', tab: 'cleanup' })
+    s = reduce(s, { type: 'event', event: { event: 'item', tab: 'cleanup', item: item('a') } })
+    s = reduce(s, { type: 'event', event: { event: 'item', tab: 'cleanup', item: item('b') } })
+    s = reduce(s, { type: 'startClean', ids: ['a', 'b'] })
+    s = reduce(s, {
+      type: 'event',
+      event: { event: 'cleanResult', tab: 'cleanup', freed: 1, errors: ['b: not removed'], failed: ['b'] },
+    })
+    expect(s.cleanup.items.map((i) => i.id)).toEqual(['b'])
+  })
+
+  it('keeps an app whose uninstall was refused', () => {
+    let s = reduce(initialState(), { type: 'setTab', tab: 'apps' })
+    s.apps.apps = [{ id: '/A.app', name: 'A', bundleId: 'com.a', path: '/A.app', bytes: 10, arch: 'intel' }]
+    s = reduce(s, { type: 'startClean', ids: ['/A.app'] })
+    s = reduce(s, {
+      type: 'event',
+      event: { event: 'cleanResult', tab: 'apps', errors: ['A.app: not removed'], failed: ['/A.app'] },
+    })
+    expect(s.apps.apps.map((a) => a.id)).toEqual(['/A.app'])
+  })
+})

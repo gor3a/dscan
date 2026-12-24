@@ -74,7 +74,7 @@ func run(in io.Reader, out io.Writer, goos, home string, opts serveOpts) error {
 	}()
 
 	for req := range reqs {
-		if (req.Cmd == "scan" || req.Cmd == "map") && req.Excludes != nil {
+		if req.Excludes != nil {
 			s.excludes = req.Excludes
 		}
 		switch req.Cmd {
@@ -113,9 +113,9 @@ type server struct {
 	cancels    map[string]chan struct{}       // in-flight scan cancel chan, keyed by tab
 	rootOf     map[string]string              // artifact id -> project root (projects tab), guarded by mu
 	wg         sync.WaitGroup                 // all in-flight ops (drained before Run returns)
-	// excludes are the folders of the latest scan or map request that named
-	// any. Deletions and requests that carry none are checked against them.
-	// Only the request loop touches the field.
+	// excludes is the list of the latest request that carried one (an empty
+	// list counts). Deletions and requests that carry none are checked against
+	// it. Only the request loop touches the field.
 	excludes []string
 }
 
@@ -212,7 +212,7 @@ func (s *server) trashPath(tab, path string) {
 		return
 	}
 	if protected(scan.NewExcludes(s.excludes), path) {
-		s.emit(Event{Event: "cleanResult", Tab: tab, Errors: []string{path + ": " + excludedRefusal}})
+		s.emit(Event{Event: "cleanResult", Tab: tab, Errors: []string{path + ": " + excludedRefusal}, Failed: []string{path}})
 		return
 	}
 	size, _ := scan.DirSizeCancel(path, nil)
@@ -405,9 +405,11 @@ func (s *server) startClean(tab string, ids []string, dryRun bool) {
 		// far, so the user can clean found items while the scan keeps running.
 		s.mu.Lock()
 		var found []rules.Item
+		var foundIDs []string
 		for _, id := range ids {
 			if it, ok := s.byID[id]; ok && s.inScope(tab, id) {
 				found = append(found, it)
+				foundIDs = append(foundIDs, id)
 			}
 		}
 		s.mu.Unlock()
@@ -415,10 +417,11 @@ func (s *server) startClean(tab string, ids []string, dryRun bool) {
 		// Checked again here: the exclude may be newer than the scan.
 		ex := scan.NewExcludes(excludes)
 		var items []rules.Item
-		var errs []string
-		for _, it := range found {
+		var errs, failed []string
+		for i, it := range found {
 			if protected(ex, it.Path) {
 				errs = append(errs, it.Label+": "+excludedRefusal)
+				failed = append(failed, foundIDs[i])
 				continue
 			}
 			items = append(items, it)
@@ -430,6 +433,7 @@ func (s *server) startClean(tab string, ids []string, dryRun bool) {
 		for _, a := range res.Actions {
 			if a.Err != nil {
 				errs = append(errs, a.Item.Label+": "+a.Err.Error())
+				failed = append(failed, itemID(a.Item))
 				continue
 			}
 			switch a.Method {
@@ -439,7 +443,7 @@ func (s *server) startClean(tab string, ids []string, dryRun bool) {
 				freed += a.Item.Bytes
 			}
 		}
-		s.emit(Event{Event: "cleanResult", Tab: tab, Freed: freed, Trashed: trashed, Errors: errs})
+		s.emit(Event{Event: "cleanResult", Tab: tab, Freed: freed, Trashed: trashed, Errors: errs, Failed: failed})
 	}()
 }
 
@@ -507,29 +511,33 @@ func (s *server) uninstall(tab string, paths []string) {
 	go func() {
 		defer s.wg.Done()
 		var trashed int64
-		var errs []string
+		var errs, failed []string
 		ex := scan.NewExcludes(excludes)
 		for _, p := range paths {
 			if p == "" || !filepath.IsAbs(p) {
 				errs = append(errs, "invalid path: "+p)
+				failed = append(failed, p)
 				continue
 			}
 			if _, err := os.Stat(p); err != nil {
 				errs = append(errs, err.Error())
+				failed = append(failed, p)
 				continue
 			}
 			if protected(ex, p) {
 				errs = append(errs, filepath.Base(p)+": "+excludedRefusal)
+				failed = append(failed, p)
 				continue
 			}
 			size, _ := scan.DirSizeCancel(p, nil)
 			if err := clean.Trash(p); err != nil {
 				errs = append(errs, filepath.Base(p)+": "+err.Error())
+				failed = append(failed, p)
 				continue
 			}
 			trashed += size
 		}
-		s.emit(Event{Event: "cleanResult", Tab: tab, Trashed: trashed, Errors: errs})
+		s.emit(Event{Event: "cleanResult", Tab: tab, Trashed: trashed, Errors: errs, Failed: failed})
 	}()
 }
 

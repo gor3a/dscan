@@ -47,9 +47,13 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Excluded folders could still be cleaned when reached by another name: through
   a symlink (for example an excluded drive that `~/.cargo` points to) or, on
   macOS, with different letter case. dscan now recognises the folder itself, in
-  the terminal, in scheduled auto-clean and in the app. The app also refuses to
-  delete, trash or uninstall anything in or containing an excluded folder, and
-  no longer offers excluded toolchains or leftovers.
+  the terminal, in scheduled auto-clean and in the app. The app checks your
+  current excluded folders again before it cleans, trashes or uninstalls, no
+  longer offers excluded toolchains or leftovers, and keeps rows it did not
+  delete on screen with the reason. Tool actions such as `brew cleanup -s` are
+  not bound by excluded folders.
+- Disk map: excluding a folder rescanned with the old list, so the folder stayed
+  visible until the next rescan.
 - A damaged or unreadable settings file could lose your excluded folders: the
   app silently used the defaults, so "Free up" could delete items inside an
   excluded folder, and the next save overwrote the file. The app now leaves the

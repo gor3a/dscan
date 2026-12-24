@@ -202,12 +202,13 @@ function applyEvent(s: State, e: DscanEvent): State {
     const result = { freed: e.freed ?? 0, trashed: e.trashed ?? 0, errors: e.errors ?? [] }
     const tab = e.tab ?? s.tab
     if (tab === 'map' || tab === 'schedule') return { ...s, pendingCleanIds: [], result }
+    // Rows the engine refused or failed to delete stay listed.
+    const failed = new Set(e.failed)
+    const cleaned = new Set(s.pendingCleanIds.filter((id) => !failed.has(id)))
     if (tab === 'apps') {
-      const cleaned = new Set(s.pendingCleanIds)
       const apps = s.apps.apps.filter((a) => !cleaned.has(a.id))
       return { ...s, apps: { ...s.apps, apps, leftovers: [] }, pendingCleanIds: [], result }
     }
-    const cleaned = new Set(s.pendingCleanIds)
     const t = s[tab]
     const items = t.items.filter((i) => !cleaned.has(i.id))
     const selection = new Set([...t.selection].filter((id) => !cleaned.has(id)))

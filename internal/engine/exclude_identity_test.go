@@ -5,6 +5,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/gor3a/disk-scan/internal/rules"
 )
 
 // linkedCargo builds $HOME/.cargo -> <ext>/cargoreal with a registry and a git
@@ -171,4 +173,86 @@ func assertNotInTree(t *testing.T, n *Node, path string) {
 	for _, c := range n.Children {
 		assertNotInTree(t, c, path)
 	}
+}
+
+// A catalog cache moved to another drive and excluded there: its parent folder
+// must not turn up as a deletable large folder in its place.
+func TestScanAllKeepsParentOfSkippedCatalogCacheProtected(t *testing.T) {
+	home, ext := t.TempDir(), resolved(t, t.TempDir())
+	var ex []string
+	for name, cache := range map[string]string{"m2": ".m2/repository", "gradle": ".gradle/caches", "cargo": ".cargo/registry"} {
+		mkfileP(t, filepath.Join(ext, name, "blob"), 4096)
+		mkfileP(t, filepath.Join(home, filepath.Dir(cache), "config"), 10)
+		symlink(t, filepath.Join(ext, name), filepath.Join(home, cache))
+		ex = append(ex, filepath.Join(ext, name))
+	}
+
+	var streamed []rules.Item
+	got := ScanAll("linux", home, false, func(it rules.Item) { streamed = append(streamed, it) }, nil, ex)
+	for _, items := range [][]rules.Item{got, streamed} {
+		rows := map[string]rules.Item{}
+		for _, it := range items {
+			rows[it.Path] = it
+		}
+		for _, dir := range []string{".m2", ".gradle", ".cargo"} {
+			it, ok := rows[filepath.Join(home, dir)]
+			if !ok || it.Tier != rules.Keep || it.Selectable() {
+				t.Errorf("%s: want a protected row, got %+v (listed %v)", dir, it, ok)
+			}
+		}
+	}
+}
+
+// Excluding can only take rows away: nothing may be selectable that the old
+// literal matcher did not offer.
+func TestScanAllSelectsNoMoreThanLiteralMatching(t *testing.T) {
+	home, ext := t.TempDir(), resolved(t, t.TempDir())
+	for _, f := range []string{".npm/_cacache/x", ".cargo/git/x", ".cargo/registry/x", "Documents/work/x", "Downloads/x", "Movies/x", ".m2/settings.xml", ".gradle/caches/x"} {
+		mkfileP(t, filepath.Join(home, f), 4096)
+	}
+	mkfileP(t, filepath.Join(ext, "m2", "blob"), 4096)
+	symlink(t, filepath.Join(ext, "m2"), filepath.Join(home, ".m2", "repository"))
+	ex := []string{
+		filepath.Join(ext, "m2"),
+		filepath.Join(home, ".cargo", "git"),
+		filepath.Join(home, "Documents", "work"),
+		filepath.Join(home, "Downloads"),
+		filepath.Join(home, ".gradle"),
+	}
+	// Selectable at cd4b829 with these excludes.
+	old := map[string]bool{
+		".npm": true, ".cargo/registry": true, ".m2/repository": true, "Movies": true,
+	}
+
+	for _, it := range ScanAll("linux", home, false, nil, nil, ex) {
+		if it.Path == "" || !it.Selectable() {
+			continue
+		}
+		rel, err := filepath.Rel(home, it.Path)
+		if err != nil || !old[rel] {
+			t.Errorf("newly selectable: %s", it.Path)
+		}
+	}
+}
+
+func TestMapListsLinksByTheirOwnPath(t *testing.T) {
+	home, ext := t.TempDir(), resolved(t, t.TempDir())
+	mkfileP(t, filepath.Join(ext, "mine", "blob"), 4096)
+	into := filepath.Join(home, "into")
+	symlink(t, filepath.Join(ext, "mine"), into)
+
+	tree := BuildSizeTree(home, []string{filepath.Join(ext, "mine")}, nil, nil)
+	if tree == nil || len(tree.Children) != 1 || tree.Children[0].Path != into {
+		t.Errorf("a link's target is not resolved per entry: %+v", tree)
+	}
+	assertNotInTree(t, BuildSizeTree(home, []string{into}, nil, nil), into)
+}
+
+func TestMapHidesExcludedLinkInOtherLetterCase(t *testing.T) {
+	caseInsensitive(t)
+	home := t.TempDir()
+	mkfileP(t, filepath.Join(home, "f"), 4096)
+	link := filepath.Join(home, "Link")
+	symlink(t, t.TempDir(), link)
+	assertNotInTree(t, BuildSizeTree(home, []string{filepath.Join(home, "link")}, nil, nil), link)
 }

@@ -34,7 +34,7 @@ type Request struct {
 	Kind     string   `json:"kind"`     // scan: "caches" (default) | "projects"
 	Root     string   `json:"root"`     // scan/map: folder to search
 	Path     string   `json:"path"`     // trash: path to move to Trash
-	Excludes []string `json:"excludes"` // scan/map: skip these path prefixes
+	Excludes []string `json:"excludes"` // any: the excluded folders, never scanned or deleted
 	System   bool     `json:"system"`   // scan: include system dirs
 	IDs      []string `json:"ids"`      // clean: which items
 	DryRun   bool     `json:"dryRun"`   // clean: preview only
@@ -57,6 +57,7 @@ type Event struct {
 	Freed       int64         `json:"freed,omitempty"`
 	Trashed     int64         `json:"trashed,omitempty"`
 	Errors      []string      `json:"errors,omitempty"`
+	Failed      []string      `json:"failed,omitempty"` // cleanResult: ids not removed
 	Message     string        `json:"message,omitempty"`
 	Node        *engine.Node  `json:"node,omitempty"` // tree: disk-map root
 	App         *AppDTO       `json:"app,omitempty"`

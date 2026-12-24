@@ -489,6 +489,92 @@ describe('App scans and excludes', () => {
     expect(scans()).toEqual([{ cmd: 'scan', kind: 'caches', excludes: ['/h/keep', '/h/.npm'] }])
   })
 
+  const sent = (cmd: string) => send.mock.calls.map((c) => c[0]).filter((r) => r.cmd === cmd)
+  const mapTree = () =>
+    act(() => {
+      emit({
+        event: 'tree',
+        tab: 'map',
+        path: '/h',
+        node: { name: 'h', path: '/h', bytes: 100, dir: true, children: [{ name: 'f', path: '/h/f', bytes: 100, dir: false }] },
+      })
+    })
+  const openMapTile = async () => {
+    fireEvent.click(screen.getByRole('button', { name: 'Map' }))
+    mapTree()
+    fireEvent.click(screen.getByTitle(/^\/h\/f/))
+  }
+
+  it('rescans the map with the folder that was just excluded', async () => {
+    withExcludes(['/h/keep'])
+    render(<App />)
+    await act(async () => {})
+    await openMapTile()
+    send.mockClear()
+
+    fireEvent.click(screen.getByRole('button', { name: 'Exclude' }))
+    expect(sent('map').map((r) => r.excludes)).toEqual([['/h/keep', '/h/f']])
+  })
+
+  it('sends the current excludes with clean, trash and the toolchains scan', async () => {
+    withExcludes(['/h/keep'])
+    render(<App />)
+    await act(async () => {})
+    stream('/h/.npm')
+    fireEvent.click(screen.getByRole('button', { name: /Free up/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'Toolchains' }))
+    await openMapTile()
+    fireEvent.click(screen.getByRole('button', { name: /Move to Trash/ }))
+    fireEvent.click(screen.getAllByRole('button', { name: /Move to Trash/ }).at(-1)!)
+
+    expect(sent('clean').map((r) => r.excludes)).toEqual([['/h/keep']])
+    expect(sent('trash').map((r) => r.excludes)).toEqual([['/h/keep']])
+    expect(sent('scan').find((r) => r.kind === 'toolchains').excludes).toEqual(['/h/keep'])
+  })
+
+  it('says why a row was not removed', async () => {
+    render(<App />)
+    await act(async () => {})
+    stream('/h/.npm')
+    fireEvent.click(screen.getByRole('button', { name: /Free up/ }))
+    act(() => {
+      emit({ event: 'cleanResult', tab: 'cleanup', errors: ['npm: in an excluded folder'], failed: ['/h/.npm'] })
+    })
+    expect(screen.getByText(/npm: in an excluded folder/)).toBeInTheDocument()
+  })
+
+  it('sends the current excludes with the projects clean', async () => {
+    withExcludes(['/h/keep'])
+    await openProjects()
+    const a = art('/r/a', 500)
+    act(() => emit({ event: 'item', tab: 'projects', item: a }))
+    fireEvent.click(screen.getByRole('button', { name: 'Select all' }))
+    fireEvent.click(screen.getByRole('button', { name: /Free up/ }))
+    answerPlan([a])
+    fireEvent.click(screen.getByRole('button', { name: /Delete permanently/ }))
+    expect(sent('clean').map((r) => r.excludes)).toEqual([['/h/keep']])
+  })
+
+  it('sends the current excludes with the leftovers and uninstall requests', async () => {
+    Object.assign(window.dscan, {
+      appInfo: () => Promise.resolve({ version: '0', platform: 'darwin', isPackaged: false }),
+    })
+    withExcludes(['/h/keep'])
+    render(<App />)
+    await act(async () => {})
+    act(() => {
+      emit({ event: 'host', tab: 'apps', host: { arch: 'appleSilicon' } })
+    })
+    fireEvent.click(screen.getByRole('button', { name: 'Apps' }))
+    act(() => {
+      emit({ event: 'app', tab: 'apps', app: { id: '/A.app', name: 'A', bundleId: 'com.a', path: '/A.app', bytes: 10, arch: 'intel' } })
+    })
+    fireEvent.click(screen.getByTitle('Uninstall'))
+    fireEvent.click(screen.getByRole('button', { name: 'Move to Trash' }))
+    expect(sent('appLeftovers').map((r) => r.excludes)).toEqual([['/h/keep']])
+    expect(sent('uninstall').map((r) => r.excludes)).toEqual([['/h/keep']])
+  })
+
   it('shows a settings load failure and neither scans nor touches the schedule', async () => {
     const setSchedule = vi.fn(() => Promise.resolve({ ok: true }))
     Object.assign(window.dscan, { setSchedule, getSettings: () => Promise.reject(new Error('ipc')) })

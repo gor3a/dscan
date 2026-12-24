@@ -31,6 +31,10 @@ func NewExcludes(list []string) *Excludes {
 		if !filepath.IsAbs(clean) || filepath.Dir(clean) == clean {
 			continue
 		}
+		// An exclude that is itself a link: walks recognise it by identity too.
+		if li, err := os.Lstat(clean); err == nil && li.Mode()&fs.ModeSymlink != 0 {
+			x.ids = append(x.ids, li)
+		}
 		for _, s := range []string{clean, resolve(clean)} {
 			x.spellings = append(x.spellings, s)
 			if fi, err := os.Stat(s); err == nil {
@@ -82,12 +86,14 @@ func (x *Excludes) IsExcluded(path string) bool {
 
 // IsExcludedEntry is IsExcluded for an entry met while walking a tree whose
 // parent is already known not to be excluded. info is the entry's own (lstat)
-// info, so only a symlink costs further system calls.
+// info, which costs no system call. A link is judged by its own path, not by
+// its target: removing it leaves the target alone, and a deletion request is
+// checked again with IsExcluded.
 func (x *Excludes) IsExcludedEntry(path string, info fs.FileInfo) bool {
 	if x == nil || len(x.spellings) == 0 {
 		return false
 	}
-	if info == nil || info.Mode()&fs.ModeSymlink != 0 {
+	if info == nil {
 		return x.IsExcluded(path)
 	}
 	return x.under(path) || sameAsAny(info, x.ids)
