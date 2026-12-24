@@ -195,7 +195,11 @@ func TestLoadExcludes(t *testing.T) {
 		{"null file", writeSettings(t, `null`), nil, true},
 		{"null excludes", writeSettings(t, `{"excludes":null}`), nil, true},
 		{"only a null entry", writeSettings(t, `{"excludes":[null]}`), nil, true},
-		{"null entry among others", writeSettings(t, `{"excludes":["/a",null]}`), nil, true},
+		{"null entry among others", writeSettings(t, `{"excludes":["/a",null]}`), []string{"/a"}, true},
+		{"relative entry among others", writeSettings(t, `{"excludes":["x","/a"]}`), []string{"/a"}, true},
+		{"duplicate key, first a string", writeSettings(t, `{"excludes":"x","excludes":["/a"]}`), nil, true},
+		{"duplicate key, first a number", writeSettings(t, `{"excludes":30,"excludes":[]}`), nil, true},
+		{"duplicate key, first a bad entry", writeSettings(t, `{"excludes":[3],"excludes":[]}`), nil, true},
 		{"cleaned and empty skipped", writeSettings(t, `{"excludes":["/a/b/","","/c//d/../e"]}`), []string{"/a/b", "/c/e"}, false},
 		{"tilde", writeSettings(t, `{"excludes":["~/x"]}`), nil, true},
 		{"relative", writeSettings(t, `{"excludes":["x/y"]}`), nil, true},
@@ -234,6 +238,19 @@ func TestNotifyPlan(t *testing.T) {
 	}
 	if ex, ac := notifyPlan("", true, false, true); ex != nil || ac {
 		t.Errorf("--settings without a value must disable auto-clean: got %v, %v", ex, ac)
+	}
+}
+
+// The interactive run lists with whatever it gets and warns, so it must keep
+// the entries that are good; --yes and notify act on the error alone.
+func TestPartlyBadExcludes(t *testing.T) {
+	path := writeSettings(t, `{"excludes":["/a",null]}`)
+	ex, err := cliExcludes(t.TempDir(), path, true, false)
+	if err == nil || len(ex) != 1 || ex[0] != "/a" {
+		t.Errorf("cliExcludes = %v, %v; want [/a] and an error", ex, err)
+	}
+	if ex, ac := notifyPlan(path, true, false, true); ex != nil || ac {
+		t.Errorf("notifyPlan = %v, %v; want nil, false", ex, ac)
 	}
 }
 

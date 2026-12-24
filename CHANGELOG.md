@@ -48,8 +48,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   app silently used the defaults, so "Free up" could delete items inside an
   excluded folder, and the next save overwrote the file. The app now leaves the
   file untouched, scans and cleans nothing, and names the file to fix or remove.
-  The command line and scheduled auto-clean now also refuse a settings file
-  that is `null` or has `null` excludes.
+  `--yes` and scheduled auto-clean now also refuse a settings file that is
+  `null` or has `null` excludes.
 - Projects tab: excluded projects could still be cleaned if they had been
   selected before the exclude.
 - Projects tab: rows showed the artifact name (e.g. `.next`) instead of the

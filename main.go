@@ -49,7 +49,9 @@ func isNotifyMode(args []string) bool { return len(args) > 1 && args[1] == "noti
 // means no excludes. An unreadable or malformed file, a file that is not an
 // object, an excludes value that is not an array of strings (null included), or
 // an entry that cannot protect anything as written (null, not absolute, or the
-// filesystem root, which matches nothing below it) is an error.
+// filesystem root, which matches nothing below it) is an error. When only some
+// entries are bad, the good ones are returned with the error, so a run that
+// merely warns still protects them; a run that deletes unattended must stop.
 func loadExcludes(path string) ([]string, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
@@ -57,6 +59,14 @@ func loadExcludes(path string) ([]string, error) {
 	}
 	if err != nil {
 		return nil, err // already names the path
+	}
+	// The typed decode sees every duplicate of the key; the raw value below
+	// keeps only the last one and would let a bad earlier one through.
+	var typed struct {
+		Excludes []string `json:"excludes"`
+	}
+	if err := json.Unmarshal(data, &typed); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
 	// Pointers and the raw value tell null apart from absent: decoding straight
 	// into a []string would read every null as "nothing excluded".
@@ -79,9 +89,13 @@ func loadExcludes(path string) ([]string, error) {
 		}
 	}
 	var out []string
+	var bad error // the first bad entry
 	for _, entry := range entries {
 		if entry == nil {
-			return nil, fmt.Errorf("%s: null excluded folder", path)
+			if bad == nil {
+				bad = fmt.Errorf("%s: null excluded folder", path)
+			}
+			continue
 		}
 		e := *entry
 		if e == "" {
@@ -89,11 +103,14 @@ func loadExcludes(path string) ([]string, error) {
 		}
 		c := filepath.Clean(e)
 		if !filepath.IsAbs(c) || filepath.Dir(c) == c {
-			return nil, fmt.Errorf("%s: excluded folder %q must be an absolute path below the root", path, e)
+			if bad == nil {
+				bad = fmt.Errorf("%s: excluded folder %q must be an absolute path below the root", path, e)
+			}
+			continue
 		}
 		out = append(out, c)
 	}
-	return out, nil
+	return out, bad
 }
 
 // desktopSettingsPaths lists where the desktop app (Electron userData) may keep
