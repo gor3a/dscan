@@ -97,6 +97,8 @@ export default function App() {
   // for, so the default selection cannot tick them again.
   const unticked = useRef(new Set<string>())
   const [settingsError, setSettingsError] = useState('')
+  // Apart from settingsError: a refused exclude must not hide a failed save.
+  const [excludeRefused, setExcludeRefused] = useState(false)
   const [trashTarget, setTrashTarget] = useState<TreeNode | null>(null)
 
   const [menuOpen, setMenuOpen] = useState(false)
@@ -319,6 +321,7 @@ export default function App() {
     if (prevExcludes.current === excludes) return
     const removed = prevExcludes.current.some((e) => !excludes.includes(e))
     prevExcludes.current = excludes
+    setExcludeRefused(false)
     if (s.cleanPlan) dispatch({ type: 'closePlan' })
     // Cached rows were scanned around the old excludes: without a rescan an
     // unprotected folder stays locked and hidden ones stay missing.
@@ -424,13 +427,13 @@ export default function App() {
   const onExclude = (item: ItemDTO) => {
     const target = excludeTargetFor(item)
     // A row directly under the disk root has the root as its folder.
-    if (!canExclude(target)) return setSettingsError(ROOT_EXCLUDE_REFUSED)
+    if (!canExclude(target)) return setExcludeRefused(true)
     const next = [...excludes, target]
     dispatch({ type: 'setSettings', settings: { ...s.settings, excludes: next } })
     saveSettings({ excludes: next })
   }
   const onMapExclude = (path: string) => {
-    if (!canExclude(path)) return setSettingsError(ROOT_EXCLUDE_REFUSED)
+    if (!canExclude(path)) return setExcludeRefused(true)
     const next = [...excludes, path]
     dispatch({ type: 'setSettings', settings: { ...s.settings, excludes: next } })
     saveSettings({ excludes: next })
@@ -600,6 +603,11 @@ export default function App() {
       {settingsError && (
         <div role="alert" className="break-words border-t border-line bg-surface px-5 py-2 text-[12.5px] text-review">
           {settingsError}
+        </div>
+      )}
+      {excludeRefused && (
+        <div role="alert" className="break-words border-t border-line bg-surface px-5 py-2 text-[12.5px] text-review">
+          {ROOT_EXCLUDE_REFUSED}
         </div>
       )}
 

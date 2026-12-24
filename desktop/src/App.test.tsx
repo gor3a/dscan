@@ -1038,4 +1038,39 @@ describe('App excluded folder shapes', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('The whole disk cannot be excluded.')
     expect(window.dscan.setSettings).not.toHaveBeenCalled()
   })
+
+  const excludeRow = (label: string) => {
+    const buttons = screen.getAllByRole('button', { name: 'Exclude from scans' })
+    fireEvent.click(buttons[screen.getAllByText(/^\/(node_modules|b\/cache|c\/cache)$/).findIndex((n) => n.textContent === label)])
+  }
+  const twoRows = async () => {
+    render(<App />)
+    await act(async () => {})
+    act(() => {
+      emit({ event: 'item', tab: 'cleanup', item: row('/node_modules', { kind: 'node_modules' }) })
+      emit({ event: 'item', tab: 'cleanup', item: row('/b/cache') })
+      emit({ event: 'item', tab: 'cleanup', item: row('/c/cache') })
+    })
+  }
+
+  it('clears the refusal once a folder is excluded', async () => {
+    await twoRows()
+    excludeRow('/node_modules')
+    expect(screen.getByRole('alert')).toHaveTextContent('The whole disk cannot be excluded.')
+    await act(async () => excludeRow('/b/cache'))
+    expect(window.dscan.setSettings).toHaveBeenCalledWith({ excludes: ['/b/cache'] })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('keeps a save failure on screen when an exclude is refused', async () => {
+    Object.assign(window.dscan, { setSettings: () => Promise.reject(new Error('ENOSPC')) })
+    await twoRows()
+    await act(async () => excludeRow('/b/cache'))
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not save your settings. ENOSPC.')
+    excludeRow('/node_modules')
+    const shown = () => screen.getAllByRole('alert').map((a) => a.textContent)
+    expect(shown()).toEqual(['Could not save your settings. ENOSPC.', 'The whole disk cannot be excluded.'])
+    await act(async () => excludeRow('/c/cache'))
+    expect(shown()).toEqual(['Could not save your settings. ENOSPC.'])
+  })
 })
