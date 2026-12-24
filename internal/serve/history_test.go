@@ -167,6 +167,29 @@ func TestServeTrashAndUninstallRecordHistory(t *testing.T) {
 	}
 }
 
+// A leftover kept because of an exclude was never touched: it is reported as
+// not removed, and the history does not list it as a failed clean.
+func TestServeUninstallRefusedLeftoverIsNotInHistory(t *testing.T) {
+	root := t.TempDir()
+	t.Setenv("DSCAN_TRASH_DIR", t.TempDir())
+	app, kept := filepath.Join(root, "Foo.app"), filepath.Join(root, "support")
+	mkfile(t, filepath.Join(app, "bin"), 700)
+	mkfile(t, filepath.Join(kept, "data"), 50)
+	s, hist := histSession(t, "darwin", root)
+	s.send(`{"cmd":"uninstall","tab":"apps","paths":["` + app + `","` + kept + `"],"excludes":["` + kept + `"]}`)
+	s.waitCount("cleanResult", 1)
+	for _, e := range s.finish() {
+		if e.Event == "cleanResult" && (len(e.Failed) != 1 || e.Failed[0] != kept || e.Trashed != 700) {
+			t.Errorf("cleanResult = %+v", e)
+		}
+	}
+	mustExist(t, filepath.Join(kept, "data"))
+	cleans, _ := hist.Load()
+	if len(cleans) != 1 || cleans[0].Count != 1 || len(cleans[0].Items) != 1 || cleans[0].Items[0].Path != app {
+		t.Errorf("history = %+v", cleans)
+	}
+}
+
 func TestServeHistoryClear(t *testing.T) {
 	s, hist := histSession(t, "linux", t.TempDir())
 	_ = hist.RecordClean(history.Clean{At: 1, Freed: 5, Count: 1})

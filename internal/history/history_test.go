@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestNilStoreIsANoOp(t *testing.T) {
@@ -171,6 +172,9 @@ func TestClearRemovesBothFiles(t *testing.T) {
 }
 
 func TestConcurrentWritersLoseNothing(t *testing.T) {
+	old := lockWait
+	lockWait = time.Minute // 8 writers on a loaded machine; giving up is tested elsewhere
+	t.Cleanup(func() { lockWait = old })
 	dir := t.TempDir()
 	var wg sync.WaitGroup
 	for g := 0; g < 8; g++ {
