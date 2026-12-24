@@ -16,8 +16,6 @@ contextBridge.exposeInMainWorld('dscan', {
   uninstall: () => ipcRenderer.invoke('dscan:uninstall'),
   getSettings: () => ipcRenderer.invoke('dscan:getSettings'),
   setSettings: (partial: unknown) => ipcRenderer.invoke('dscan:setSettings', partial),
-  getHistory: () => ipcRenderer.invoke('dscan:getHistory'),
-  addHistory: (entry: unknown) => ipcRenderer.invoke('dscan:addHistory', entry),
   setSchedule: (opts: { cadence: 'off' | 'daily' | 'weekly'; autoClean: boolean }) =>
     ipcRenderer.invoke('dscan:setSchedule', opts),
   update: {

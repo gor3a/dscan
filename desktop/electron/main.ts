@@ -297,8 +297,6 @@ const store = new Store(app.getPath('userData'))
 const settingsPath = () => join(app.getPath('userData'), 'settings.json')
 ipcMain.handle('dscan:getSettings', () => store.getSettings())
 ipcMain.handle('dscan:setSettings', (_e, partial) => store.setSettings(partial))
-ipcMain.handle('dscan:getHistory', () => store.getHistory())
-ipcMain.handle('dscan:addHistory', (_e, entry) => store.addHistory(entry))
 ipcMain.handle(
   'dscan:setSchedule',
   (_e, opts: { cadence: Cadence; autoClean: boolean }) =>

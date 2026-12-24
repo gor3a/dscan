@@ -41,8 +41,6 @@ beforeEach(() => {
     appInfo: () => Promise.resolve({ version: '0', platform: 'linux', isPackaged: false }),
     getSettings: () => Promise.resolve({ staleDays: 30 }),
     setSettings: vi.fn(() => Promise.resolve({ staleDays: 30 })),
-    getHistory: () => Promise.resolve([]),
-    addHistory: vi.fn(),
     setSchedule: () => Promise.resolve({ ok: true }),
     update: { onStatus: () => () => {} },
     reveal: vi.fn(),
@@ -495,5 +493,24 @@ describe('App scans and excludes', () => {
     expect(screen.getByRole('alert')).toHaveTextContent('Could not load your settings')
     expect(scans()).toEqual([])
     expect(setSchedule).not.toHaveBeenCalled()
+  })
+})
+
+describe('App history', () => {
+  it('asks the engine for history on mount and shows its totals in About', async () => {
+    render(<App />)
+    await act(async () => {})
+    expect(send.mock.calls.filter((c) => c[0].cmd === 'history')).toHaveLength(1)
+
+    act(() =>
+      emit({
+        event: 'history',
+        history: { freed: 3 * 1024 ** 3, trashed: 1024 ** 3, cleans: 2, months: [], regrowth: { bytes: 0 } },
+      }),
+    )
+    fireEvent.click(screen.getByLabelText('Menu'))
+    fireEvent.click(screen.getByText('About'))
+    expect(screen.getByText('4.0 GB')).toBeInTheDocument()
+    expect(screen.getByText(/across 2 cleans/)).toBeInTheDocument()
   })
 })
