@@ -1,11 +1,16 @@
 package main
 
 import (
+	"context"
+	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/gor3a/disk-scan/internal/clean"
 	"github.com/gor3a/disk-scan/internal/engine"
@@ -186,12 +191,19 @@ func TestLoadExcludes(t *testing.T) {
 		{"excludes not an array", writeSettings(t, `{"excludes":"/a"}`), nil, true},
 		{"excludes element not a string", writeSettings(t, `{"excludes":["/a",3]}`), nil, true},
 		{"directory instead of file", t.TempDir(), nil, true},
+		{"cleaned and empty skipped", writeSettings(t, `{"excludes":["/a/b/","","/c//d/../e"]}`), []string{"/a/b", "/c/e"}, false},
+		{"tilde", writeSettings(t, `{"excludes":["~/x"]}`), nil, true},
+		{"relative", writeSettings(t, `{"excludes":["x/y"]}`), nil, true},
+		{"filesystem root", writeSettings(t, `{"excludes":["/"]}`), nil, true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			got, err := loadExcludes(c.path)
 			if (err != nil) != c.wantErr {
 				t.Fatalf("err = %v, wantErr %v", err, c.wantErr)
+			}
+			if err != nil && !strings.Contains(err.Error(), c.path) {
+				t.Errorf("error must name the file: %v", err)
 			}
 			if strings.Join(got, "|") != strings.Join(c.want, "|") {
 				t.Errorf("excludes = %v, want %v", got, c.want)
@@ -220,26 +232,6 @@ func TestNotifyPlan(t *testing.T) {
 	}
 }
 
-func TestFlagValue(t *testing.T) {
-	cases := []struct {
-		args  []string
-		want  string
-		found bool
-	}{
-		{[]string{"dscan", "notify", "--clean", "--settings", "/a b/s.json"}, "/a b/s.json", true},
-		{[]string{"dscan", "notify", "--settings=/x.json"}, "/x.json", true},
-		{[]string{"dscan", "notify"}, "", false},
-		{[]string{"dscan", "notify", "--settings"}, "", true},            // flag without a value
-		{[]string{"dscan", "notify", "--settings", "--clean"}, "", true}, // next flag is not a value
-	}
-	for _, c := range cases {
-		got, found := flagValue(c.args, "--settings")
-		if got != c.want || found != c.found {
-			t.Errorf("flagValue(%v) = %q, %v; want %q, %v", c.args, got, found, c.want, c.found)
-		}
-	}
-}
-
 func TestRunNotifyHonoursSettings(t *testing.T) {
 	for _, c := range []struct {
 		name     string
@@ -249,11 +241,25 @@ func TestRunNotifyHonoursSettings(t *testing.T) {
 			return writeSettings(t, `{"excludes":["`+filepath.Join(home, ".npm")+`"]}`)
 		}},
 		{"unreadable settings", func(string) string { return writeSettings(t, `{"excludes":`) }},
+		{"missing settings path", func(home string) string { return filepath.Join(home, "gone.json") }},
+		{"dangling settings symlink", func(home string) string {
+			p := filepath.Join(home, "settings.json")
+			if err := os.Symlink(filepath.Join(home, "gone.json"), p); err != nil {
+				t.Fatal(err)
+			}
+			return p
+		}},
+		{"trailing slash", func(home string) string {
+			return writeSettings(t, `{"excludes":["`+filepath.Join(home, ".npm")+`/"]}`)
+		}},
+		{"tilde path", func(string) string { return writeSettings(t, `{"excludes":["~/.npm"]}`) }},
+		{"relative path", func(string) string { return writeSettings(t, `{"excludes":[".npm"]}`) }},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			home := t.TempDir()
 			mkfile(t, filepath.Join(home, ".npm", "blob"), 4000)
 			t.Setenv("HOME", home)
+			t.Setenv("XDG_CONFIG_HOME", "")
 			t.Setenv("DSCAN_NO_NOTIFY", "1")
 			t.Setenv("DSCAN_TRASH_DIR", t.TempDir())
 
@@ -441,5 +447,87 @@ func TestProgramShowsWarning(t *testing.T) {
 	m.stage = stageConfirm
 	if !strings.Contains(m.View(), m.warning) {
 		t.Error("confirm view must show the settings warning")
+	}
+}
+
+func TestRunNotifyArgs(t *testing.T) {
+	cases := []struct {
+		name    string
+		args    func(settings string) []string
+		cleaned bool
+	}{
+		{"--settings", func(s string) []string { return []string{"--clean", "--settings", s} }, false},
+		{"-settings", func(s string) []string { return []string{"--clean", "-settings", s} }, false},
+		{"--settings=", func(s string) []string { return []string{"--clean", "--settings=" + s} }, false},
+		{"-settings=", func(s string) []string { return []string{"--clean", "-settings=" + s} }, false},
+		{"misspelt flag", func(s string) []string { return []string{"--clean", "--setings", s} }, false},
+		{"stray argument", func(string) []string { return []string{"--clean", "stray"} }, false},
+		{"--settings without value", func(string) []string { return []string{"--clean", "--settings"} }, false},
+		{"--settings then flag", func(string) []string { return []string{"--settings", "--clean"} }, false},
+		{"empty value", func(string) []string { return []string{"--clean", "--settings="} }, false},
+		{"plain clean", func(string) []string { return []string{"--clean"} }, true},
+		{"no --clean", func(string) []string { return nil }, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			home, blob := fixtureHome(t)
+			settings := writeSettings(t, excluding(home))
+
+			runNotifyArgs(append([]string{"dscan", "notify"}, c.args(settings)...))
+
+			_, err := os.Stat(blob)
+			if cleaned := os.IsNotExist(err); cleaned != c.cleaned {
+				t.Errorf("cleaned = %v, want %v", cleaned, c.cleaned)
+			}
+		})
+	}
+}
+
+// An unknown home would expand ~/.npm to /.npm and hide the default settings
+// file. Dry runs and notifyPlan only: nothing here may delete.
+func TestUnknownHomeRefusesClean(t *testing.T) {
+	good := writeSettings(t, `{"excludes":["/a"]}`)
+	t.Setenv("HOME", "")
+	t.Setenv("DSCAN_TRASH_DIR", t.TempDir())
+	for _, c := range []struct {
+		name          string
+		path          string
+		given, ignore bool
+	}{
+		{"default", "", false, false},
+		{"--settings", good, true, false},
+		{"--no-settings", "", false, true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			if _, clean := notifyPlan(c.path, c.given, c.ignore, true); clean {
+				t.Error("notify must not clean")
+			}
+			if _, err := cliExcludes("", c.path, c.given, c.ignore); err == nil {
+				t.Error("--yes must refuse")
+			}
+		})
+	}
+}
+
+// TestStrayArgumentRefused runs main in a child process: flag parsing stops at
+// the first positional argument, so later flags such as --dry-run are dropped.
+func TestStrayArgumentRefused(t *testing.T) {
+	if os.Getenv("DSCAN_TEST_MAIN") == "1" {
+		os.Args = []string{"dscan", "foo", "--dry-run"}
+		main()
+		os.Exit(0)
+	}
+	fixtureHome(t)
+	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestStrayArgumentRefused$")
+	cmd.Env = append(os.Environ(), "DSCAN_TEST_MAIN=1")
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setsid: true} // no TTY for the TUI
+
+	out, err := cmd.CombinedOutput()
+
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), "unexpected argument") {
+		t.Errorf("want exit 2 and a refusal, got %v: %s", err, out)
 	}
 }

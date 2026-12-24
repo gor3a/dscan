@@ -6,6 +6,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -37,55 +38,43 @@ func isServeMode(args []string) bool {
 	return len(args) > 1 && args[1] == "serve"
 }
 
+var errNoHome = errors.New("home directory unknown (is $HOME set?)")
+
 const notifyThreshold = 500 << 20 // 500 MiB — below this, don't nag
 
 func isNotifyMode(args []string) bool { return len(args) > 1 && args[1] == "notify" }
 
-func hasFlag(args []string, name string) bool {
-	for _, a := range args {
-		if a == name {
-			return true
-		}
-	}
-	return false
-}
-
-// flagValue returns the value of `--name value` or `--name=value` and whether
-// the flag is present at all (a trailing `--name`, or one followed by another
-// `--flag`, has found=true, value "").
-func flagValue(args []string, name string) (string, bool) {
-	for i, a := range args {
-		if a == name {
-			if i+1 < len(args) && !strings.HasPrefix(args[i+1], "--") {
-				return args[i+1], true
-			}
-			return "", true // value missing: the caller must fail safe
-		}
-		if v, ok := strings.CutPrefix(a, name+"="); ok {
-			return v, true
-		}
-	}
-	return "", false
-}
-
 // loadExcludes reads the desktop app's settings.json and returns its excludes
-// list. A missing file means no excludes; an unreadable or malformed file, or
-// an excludes value that is not an array of strings, is an error.
+// list, cleaned. A missing file means no excludes. An unreadable or malformed
+// file, an excludes value that is not an array of strings, or an entry that
+// cannot protect anything as written (not absolute, or the filesystem root,
+// which matches nothing below it) is an error.
 func loadExcludes(path string) ([]string, error) {
 	data, err := os.ReadFile(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
-		return nil, err
+		return nil, err // already names the path
 	}
 	var s struct {
 		Excludes []string `json:"excludes"`
 	}
 	if err := json.Unmarshal(data, &s); err != nil {
-		return nil, err
+		return nil, fmt.Errorf("%s: %w", path, err)
 	}
-	return s.Excludes, nil
+	var out []string
+	for _, e := range s.Excludes {
+		if e == "" {
+			continue
+		}
+		c := filepath.Clean(e)
+		if !filepath.IsAbs(c) || filepath.Dir(c) == c {
+			return nil, fmt.Errorf("%s: excluded folder %q must be an absolute path below the root", path, e)
+		}
+		out = append(out, c)
+	}
+	return out, nil
 }
 
 // desktopSettingsPaths lists where the desktop app (Electron userData) may keep
@@ -106,13 +95,17 @@ func desktopSettingsPaths(goos, home, xdgConfigHome string) []string {
 // the desktop app's default file. An error means they are unknown, and the
 // caller must not clean unattended.
 func cliExcludes(home, path string, given, ignore bool) ([]string, error) {
+	// Without a home, ~ entries expand under / and the default file is missed.
+	if home == "" {
+		return nil, errNoHome
+	}
 	switch {
 	case given && ignore:
 		return nil, errors.New("--settings and --no-settings are mutually exclusive")
 	case ignore:
 		return nil, nil
 	case given:
-		if path == "" || strings.HasPrefix(path, "--") {
+		if path == "" || strings.HasPrefix(path, "-") {
 			return nil, errors.New("--settings needs a path")
 		}
 		// A file named on the command line must exist: a typo would otherwise
@@ -121,9 +114,6 @@ func cliExcludes(home, path string, given, ignore bool) ([]string, error) {
 			return nil, err
 		}
 		return loadExcludes(path)
-	}
-	if home == "" {
-		return nil, errors.New("home directory unknown")
 	}
 	for _, p := range desktopSettingsPaths(runtime.GOOS, home, os.Getenv("XDG_CONFIG_HOME")) {
 		if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
@@ -139,23 +129,13 @@ func cliExcludes(home, path string, given, ignore bool) ([]string, error) {
 }
 
 // notifyPlan decides what a scheduled run scans around and whether it may
-// auto-clean. Without --settings it uses the desktop app's default file. If the
-// settings cannot be used, the excludes are unknown, so it fails safe: scan
+// auto-clean. If the excluded folders cannot be established it fails safe: scan
 // with none and never auto-clean.
 func notifyPlan(settingsPath string, settingsGiven, noSettings, autoClean bool) (excludes []string, clean bool) {
-	var ex []string
-	var err error
-	switch {
-	case !settingsGiven || noSettings:
-		home, _ := os.UserHomeDir()
-		ex, err = cliExcludes(home, settingsPath, settingsGiven, noSettings)
-	case settingsPath == "":
-		err = errors.New("--settings needs a path")
-	default:
-		ex, err = loadExcludes(settingsPath)
-	}
+	home, _ := os.UserHomeDir()
+	ex, err := cliExcludes(home, settingsPath, settingsGiven, noSettings)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "dscan notify: cannot read settings, skipping auto-clean:", err)
+		fmt.Fprintln(os.Stderr, "dscan notify: cannot use settings, skipping auto-clean:", err)
 		return nil, false
 	}
 	return ex, autoClean
@@ -205,10 +185,39 @@ func notifyMessage(reclaimable int64, cleaned bool, freed int64, skipped bool) s
 	return humized(reclaimable) + " can be freed."
 }
 
+// runNotifyArgs parses `dscan notify ...`. Anything it does not understand may
+// have been meant to protect folders, so it never auto-cleans then.
+func runNotifyArgs(args []string) {
+	fs := flag.NewFlagSet("notify", flag.ContinueOnError)
+	fs.SetOutput(io.Discard) // the error is printed below
+	autoClean := fs.Bool("clean", false, "")
+	settings := fs.String("settings", "", "")
+	noSettings := fs.Bool("no-settings", false, "")
+	err := fs.Parse(args[2:])
+	given := false
+	fs.Visit(func(f *flag.Flag) { given = given || f.Name == "settings" })
+	switch {
+	case err != nil:
+	case fs.NArg() > 0:
+		err = fmt.Errorf("unexpected argument %q", fs.Arg(0))
+	case strings.HasPrefix(*settings, "-"): // `--settings --clean` eats the flag
+		err = errors.New("--settings needs a path")
+	}
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "dscan notify: bad arguments, skipping auto-clean:", err)
+		notify.Notify("dscan", notifyMessage(0, false, 0, true))
+		return
+	}
+	runNotify(*autoClean, *settings, given, *noSettings)
+}
+
 // runYes is the non-interactive mode: clean the regenerable SAFE items. It
 // refuses to scan or clean when the excluded folders are unknown.
 func runYes(home string, system, dryRun bool, settingsPath string, settingsGiven, noSettings bool) error {
 	excludes, err := cliExcludes(home, settingsPath, settingsGiven, noSettings)
+	if errors.Is(err, errNoHome) {
+		return fmt.Errorf("refusing to clean: %w", err)
+	}
 	if err != nil {
 		return fmt.Errorf("excluded folders unknown, refusing to clean (fix the settings file or pass --no-settings): %w", err)
 	}
@@ -228,8 +237,7 @@ func main() {
 	}
 
 	if isNotifyMode(os.Args) {
-		settings, given := flagValue(os.Args, "--settings")
-		runNotify(hasFlag(os.Args, "--clean"), settings, given, hasFlag(os.Args, "--no-settings"))
+		runNotifyArgs(os.Args)
 		return
 	}
 
@@ -238,6 +246,12 @@ func main() {
 		fmt.Println("dscan", version)
 		return
 	}
+	// Parsing stops at the first stray argument, so later flags such as
+	// --settings or --dry-run would be silently ignored.
+	if flag.NArg() > 0 {
+		fmt.Fprintf(os.Stderr, "dscan: unexpected argument %q\n", flag.Arg(0))
+		os.Exit(2)
+	}
 	home, _ := os.UserHomeDir()
 	settingsGiven := false
 	flag.Visit(func(f *flag.Flag) { settingsGiven = settingsGiven || f.Name == "settings" })
@@ -245,12 +259,6 @@ func main() {
 	// Non-interactive mode: clean the regenerable SAFE items and exit. Useful
 	// for scripts/CI and any context without a TTY.
 	if *flagYes {
-		// Parsing stops at the first stray argument, so a later --settings
-		// would be silently ignored.
-		if flag.NArg() > 0 {
-			fmt.Fprintf(os.Stderr, "dscan: unexpected argument %q, refusing to clean\n", flag.Arg(0))
-			os.Exit(2)
-		}
 		if err := runYes(home, *flagSystem, *flagDryRun, *flagSettings, settingsGiven, *flagNoSettings); err != nil {
 			fmt.Fprintln(os.Stderr, "dscan:", err)
 			os.Exit(1)
