@@ -39,7 +39,7 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   `dscan history` prints the total, what grew back and recent cleans. The log is
   local only (`cleans.jsonl` / `scans.jsonl` in dscan's config directory); clear
   it from the view or with `dscan history --clear`, or set `DSCAN_NO_HISTORY=1`
-  to record nothing.
+  in dscan's environment to record nothing (an existing log is kept).
 
 ### Changed
 
@@ -54,10 +54,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Scheduled-scan notifications are specific: they name the biggest items
   ("4.8GB can be freed. Biggest: Gradle caches 2.0GB, npm cache 1.4GB.") or,
   when 100 MiB or more has grown back since you last cleaned, what grew back.
-  After an auto-clean they name what was freed. When they fire is unchanged.
-- The "reclaimed all time" total in About now comes from the engine's history
-  and includes terminal and scheduled cleans. The previous total is carried over
-  on first launch.
+  After an auto-clean they name what was freed. They also tell you when an
+  auto-clean was skipped because your settings could not be read.
+- The reclaimed total in About now comes from the engine's history and includes
+  terminal and scheduled cleans. The previous total is carried over on first
+  launch.
 
 ### Fixed
 
