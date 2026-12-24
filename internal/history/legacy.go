@@ -21,8 +21,13 @@ func (s *Store) importLegacy() {
 		return // the usual case: nothing to import, nothing to lock
 	}
 	// One lock from reading the old file to removing it, so a second process
-	// finds it gone. update cannot be used here: it takes the lock itself.
-	unlock := s.lock()
+	// finds it gone. update cannot be used here: it takes the lock itself. Only
+	// one attempt: Open runs before cleans, so a busy lock leaves the import to
+	// the next Open.
+	unlock, err := s.lock(0)
+	if err != nil {
+		return
+	}
 	defer unlock()
 	b, err := os.ReadFile(path)
 	if err != nil {

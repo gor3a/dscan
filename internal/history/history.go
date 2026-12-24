@@ -16,6 +16,7 @@ import (
 	"slices"
 	"sort"
 	"syscall"
+	"time"
 )
 
 const (
@@ -28,6 +29,15 @@ const (
 	trendDays    = 730 // snapshots older than this are dropped
 	daySecs      = 86400
 )
+
+// lockWait is how long a write waits for another dscan process before giving
+// up: a stopped holder must not hang a scan, the sidecar or the scheduled job. A
+// variable so tests can shorten it.
+var lockWait = 10 * time.Second
+
+const lockPoll = 5 * time.Millisecond
+
+var errLocked = errors.New("history is locked by another dscan process")
 
 // CleanItem is what happened to one item in a clean.
 type CleanItem struct {
@@ -179,7 +189,10 @@ func (s *Store) Clear() error {
 	if s == nil {
 		return nil
 	}
-	unlock := s.lock()
+	unlock, err := s.lock(lockWait)
+	if err != nil {
+		return err
+	}
 	defer unlock()
 	for _, name := range []string{cleansFile, scansFile} {
 		if err := os.Remove(filepath.Join(s.dir, name)); err != nil && !os.IsNotExist(err) {
@@ -207,13 +220,16 @@ func (s *Store) Clear() error {
 }
 
 // update rewrites one file under the lock: read every record, let fn change
-// the list, write a temp file and rename it over the original. A file that
-// cannot be read is left alone.
+// the list, write a temp file and rename it over the original. Nothing is
+// written when the lock stays busy or the file cannot be read.
 func update[T any](s *Store, name string, fn func([]T) []T) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return err
 	}
-	unlock := s.lock()
+	unlock, err := s.lock(lockWait)
+	if err != nil {
+		return err
+	}
 	defer unlock()
 	path := filepath.Join(s.dir, name)
 	recs, err := readLines[T](path)
@@ -223,22 +239,39 @@ func update[T any](s *Store, name string, fn func([]T) []T) error {
 	return writeLines(path, fn(recs))
 }
 
-// lock takes an exclusive advisory lock shared by every dscan process. If the
-// lock cannot be taken (missing directory, a filesystem without flock) the
-// caller proceeds unlocked: losing a history line never affects user data.
-func (s *Store) lock() (unlock func()) {
+// lock takes an exclusive advisory lock shared by every dscan process, trying
+// for at most wait (0 = once), and returns errLocked when it stays busy. If
+// locking is not possible at all (missing directory, a filesystem without
+// flock) the caller proceeds unlocked: losing a history line never affects user
+// data.
+func (s *Store) lock(wait time.Duration) (unlock func(), err error) {
 	f, err := os.OpenFile(filepath.Join(s.dir, lockFile), os.O_CREATE|os.O_RDWR, 0o600)
 	if err != nil {
-		return func() {}
+		return func() {}, nil
 	}
-	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
-		_ = f.Close()
-		return func() {}
+	deadline := time.Now().Add(wait)
+	for {
+		err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX|syscall.LOCK_NB)
+		if err == nil {
+			break
+		}
+		if errors.Is(err, syscall.EINTR) {
+			continue
+		}
+		if !errors.Is(err, syscall.EWOULDBLOCK) {
+			_ = f.Close()
+			return func() {}, nil
+		}
+		if !time.Now().Before(deadline) {
+			_ = f.Close()
+			return nil, errLocked
+		}
+		time.Sleep(lockPoll)
 	}
 	return func() {
 		_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
 		_ = f.Close()
-	}
+	}, nil
 }
 
 // readLines decodes one record per line, skipping blank and damaged lines. A
