@@ -83,9 +83,12 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   project. These can still be cleaned from the checklist, which applies only your
   excluded folders and deletes permanently. If `lsof` is missing, fails or times
   out, artifacts in use may not be detected and are cleaned.
-- `dscan` now exits with status 1 when a clean action fails, including when the
-  system refuses to delete something: a run that leaves such an item behind now
-  ends with status 1 and does not count it as freed.
+- `dscan` now exits with status 1 when a clean action fails, including when a
+  delete leaves something behind: a partly removed item is reported as `partly
+  removed, <size> left` (what did go counts as freed), and one nothing could be
+  removed from as `still there after the delete (permission denied, in use or
+  recreated)`. A folder that was emptied but cannot itself be removed, such as
+  `~/Library/Logs` on macOS, counts as cleaned.
 - `dscan` now refuses an argument it does not understand, such as a folder after
   `--yes`, with status 2. Before, it was ignored.
 - Without a terminal, `dscan` prints a listing instead of trying to open the
@@ -96,7 +99,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - A flag that takes a value, such as `--settings`, no longer accepts a following
   argument that starts with `-`; write `--settings=-name`.
 - The scan commands accept `--settings` only once, and not together with
-  `--no-settings`.
+  `--no-settings`. The scheduled job (`dscan notify`) given both does not scan or
+  clean; it reports the auto-clean as skipped and still exits with status 0.
 - Everything after `--` is read as an argument, never as a flag.
 - With `--yes`, an `--exclude` path that does not exist stops the run before
   anything is scanned; without `--yes` it is a warning.

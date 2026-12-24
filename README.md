@@ -141,11 +141,12 @@ With `--yes`, the artifact's whole project is also searched, at any depth: one
 file changed within that time, or a check that cannot be completed, keeps the
 project's artifacts. The project is the nearest folder with `.git`, else the
 nearest one with a manifest such as `package.json`, else the folder holding the
-artifact; the search goes no higher than the folder you name. So packages that
-each have a manifest, with no `.git` among them or above them up to that folder,
-are separate projects: an edit in one does not keep its sibling. `.DS_Store`,
-`Thumbs.db` and `desktop.ini` do not count in this search, and it does not look
-inside `.git`, so commits alone may not count.
+artifact; the search goes no higher than the folder you name, so naming a
+subfolder of a repository does not look at edits elsewhere in that repository.
+Packages that each have a manifest, with no `.git` among them or above them up to
+that folder, are separate projects: an edit in one does not keep its sibling.
+`.DS_Store`, `Thumbs.db` and `desktop.ini` do not count in this search, and it
+does not look inside `.git`, so commits alone may not count.
 
 **`dscan projects FOLDER --yes` deletes build artifacts permanently; they do not
 go to the Trash. Run it with `--dry-run --yes` first.** That lists each artifact
@@ -252,14 +253,24 @@ passed the other checks: `git` (`project`, `state`: `dirty`, `clean` or
 `unknown`), `procs` (`pid`, `name`, `fd`: `cwd` or `open`, `itemId`) and
 `procsStatus` (`ok`, `unavailable` or `timedOut`).
 
-Something the system refuses to delete (no permission, or in use) is reported as
-an error and not counted as freed, although part of it may be gone. This applies
-to `dscan --yes` and the checklist too.
+A delete can leave something behind (no permission, in use or recreated). This
+applies to `dscan --yes`, the other scan commands and the checklist:
+
+- A folder that was emptied but cannot itself be removed (such as
+  `~/Library/Logs` on macOS) counts as cleaned.
+- A partly removed item is an error, `<path>: partly removed, <size> left`. What
+  did go is counted as freed.
+- An item nothing could be removed from is an error, `<path>: still there after
+  the delete (permission denied, in use or recreated)`.
+
+Either error ends the run with status 1. `dscan --yes` does so only when
+something was left behind: a leftover file, or anything still inside the folder,
+even an empty subfolder.
 
 Exit codes:
 
 - `0`: success, including nothing to clean.
-- `1`: a clean action failed, including a delete the system refused; the
+- `1`: a clean action failed, including a delete that left something behind; the
   checklist could not start; the history could not be cleared; a folder could not
   be read or resolved; or `--yes` was refused because the excluded folders or your
   home folder are unknown, or an `--exclude` path does not exist.
