@@ -125,9 +125,11 @@ go build -o ~/.local/bin/dscan .   # ensure ~/.local/bin is on your PATH
 - dscan keeps a local log of its cleans and scans (names, paths, sizes and
   results, never file contents) in its config directory:
   `~/Library/Application Support/dscan` on macOS, `~/.config/dscan` (or
-  `$XDG_CONFIG_HOME/dscan`) on Linux. Item details are kept for the newest 100
-  cleans and scan snapshots for two years; clean totals are kept until you clear
-  the log. It never leaves your machine. Clear it from the History view or with
+  `$XDG_CONFIG_HOME/dscan`) on Linux. Clean totals are kept until you clear the
+  log. The newest 100 cleans keep their item lists (the 500 largest items each).
+  Scan snapshots are kept for two years, one per day for Clean up and one for
+  Projects; only the latest scan of each keeps its item list. The log never
+  leaves your machine. Clear it from the History view or with
   `dscan history --clear`. To record nothing, set `DSCAN_NO_HISTORY=1` in the
   environment dscan runs in. This does not delete an existing log, so clear it
   first. There is no in-app setting; scheduled scans and an app opened from the
