@@ -1,6 +1,7 @@
 package history
 
 import (
+	"fmt"
 	"testing"
 	"time"
 )
@@ -126,10 +127,91 @@ func TestSummarize(t *testing.T) {
 	if n := len(sum.Recent[0].Items); n != 20 || sum.Recent[0].Count != 40 {
 		t.Errorf("recent items are capped at 20, count stays: n=%d count=%d", n, sum.Recent[0].Count)
 	}
-	if len(big.Items) != 40 {
-		t.Error("Summarize must not modify its input")
+	if len(cleans[3].Items) != 40 || cleans[0].At != at(2025, 10, 1) {
+		t.Errorf("Summarize must not modify its input: items=%d first=%d", len(cleans[3].Items), cleans[0].At)
 	}
 	if len(sum.Disk) != 2 || sum.Disk[0].Free != 100 || sum.Disk[1].Free != 150 || sum.Disk[1].Reclaimable != 4 {
 		t.Errorf("disk points come from cleanup snapshots with disk info, oldest first: %+v", sum.Disk)
+	}
+}
+
+func TestRegrowthFresherSnapshotDecides(t *testing.T) {
+	cleans := []Clean{{At: 100, Items: []CleanItem{rm("/both", 90*mib, 0)}}}
+	scans := []Scan{
+		{At: 200, Kind: "projects", Items: []ScanItem{{Path: "/both", Label: "both", Bytes: 80 * mib}}},
+		{At: 300, Kind: "cleanup", Items: []ScanItem{{Path: "/both", Label: "both", Bytes: mib / 2}}},
+	}
+	if got := Regrowth(cleans, scans); got.Bytes != 0 || len(got.Items) != 0 {
+		t.Fatalf("the older, larger size must not be reported: %+v", got)
+	}
+}
+
+func TestRegrowthBoundaries(t *testing.T) {
+	cleans := []Clean{
+		{At: 100, Items: []CleanItem{rm("/exact", 9*mib, 0), rm("/exact-left", 9*mib, 3*mib)}},
+		{At: 200, Items: []CleanItem{rm("/same-second", 9*mib, 0)}},
+	}
+	scans := []Scan{{At: 200, Kind: "cleanup", Items: []ScanItem{
+		{Path: "/exact", Label: "e", Bytes: mib},
+		{Path: "/exact-left", Label: "l", Bytes: 4 * mib},
+		{Path: "/same-second", Label: "s", Bytes: 5 * mib},
+	}}}
+	got := Regrowth(cleans, scans)
+	if len(got.Items) != 2 || got.Items[0].Path != "/exact" || got.Items[1].Path != "/exact-left" || got.Bytes != 2*mib {
+		t.Fatalf("exactly 1 MiB counts, a clean at the snapshot's time is not older: %+v", got)
+	}
+}
+
+func TestSummarizeCapsRegrowthAndDisk(t *testing.T) {
+	clean := Clean{At: 1}
+	snap := Scan{At: 200, Kind: "cleanup", Total: 500}
+	var want int64
+	for i := 0; i <= wireRegrown; i++ {
+		path, size := fmt.Sprintf("/p%02d", i), int64(i+1)*mib // /p00 is the smallest
+		clean.Items = append(clean.Items, rm(path, size, 0))
+		snap.Items = append(snap.Items, ScanItem{Path: path, Label: path, Bytes: size})
+		want += size
+	}
+	var scans []Scan
+	for i := 0; i < wireDisk; i++ {
+		scans = append(scans, Scan{At: int64(10 + i), Kind: "cleanup", Total: 500})
+	}
+	scans = append(scans, snap) // 91 points; snap is the newest, as only that one keeps items
+
+	sum := Summarize([]Clean{clean}, scans, time.Unix(1000, 0).UTC())
+
+	rows := sum.Regrowth.Items
+	if len(rows) != 50 || rows[0].Path != "/p50" || rows[49].Path != "/p01" {
+		t.Fatalf("want the 50 largest rows, got %d: %+v", len(rows), rows)
+	}
+	if sum.Regrowth.Bytes != want {
+		t.Errorf("total covers all rows: got %d want %d", sum.Regrowth.Bytes, want)
+	}
+	if len(sum.Disk) != 90 || sum.Disk[0].At != 11 || sum.Disk[89].At != 200 {
+		t.Errorf("want the newest 90 disk points, got %d: %+v", len(sum.Disk), sum.Disk)
+	}
+}
+
+func TestSummarizeEqualTimesNewestAppendedFirst(t *testing.T) {
+	cleans := []Clean{{At: 5, Freed: 1}, {At: 5, Freed: 2}, {At: 4, Freed: 3}, {At: 5, Freed: 4}}
+	got := Summarize(cleans, nil, time.Unix(1000, 0).UTC()).Recent
+	for i, want := range []int64{4, 2, 1, 3} {
+		if got[i].Freed != want {
+			t.Fatalf("row %d: want %d, got %+v", i, want, got)
+		}
+	}
+	if cleans[0].Freed != 1 || cleans[3].Freed != 4 {
+		t.Errorf("Summarize must not reorder its input: %+v", cleans)
+	}
+}
+
+func TestSummarizeMonthsFollowNowsZone(t *testing.T) {
+	zone := time.FixedZone("UTC+3", 3*3600)
+	now := time.Date(2026, 11, 14, 12, 0, 0, 0, zone)
+	// 22:00 UTC on 31 October is already 1 November in this zone.
+	cleans := []Clean{{At: time.Date(2026, 10, 31, 22, 0, 0, 0, time.UTC).Unix(), Freed: 7}}
+	got := Summarize(cleans, nil, now).Months
+	if got[11].Freed != 7 || got[10].Freed != 0 {
+		t.Fatalf("clean belongs to November: oct=%+v nov=%+v", got[10], got[11])
 	}
 }

@@ -1,6 +1,7 @@
 package history
 
 import (
+	"slices"
 	"sort"
 	"time"
 )
@@ -103,11 +104,14 @@ func Regrowth(cleans []Clean, scans []Scan) Regrown {
 		}
 		for _, it := range sc.Items {
 			c, ok := last[it.Path]
-			grown := it.Bytes - c.left
-			if !ok || seen[it.Path] || c.at >= sc.At || grown < regrowMin {
+			if !ok || seen[it.Path] || c.at >= sc.At {
 				continue
 			}
-			seen[it.Path] = true
+			seen[it.Path] = true // the freshest snapshot decides, even when it is noise
+			grown := it.Bytes - c.left
+			if grown < regrowMin {
+				continue
+			}
 			out.Bytes += grown
 			out.Items = append(out.Items, RegrownItem{
 				Path: it.Path, Label: it.Label, Kind: sc.Kind,
@@ -151,6 +155,7 @@ func Summarize(cleans []Clean, scans []Scan, now time.Time) Summary {
 	}
 
 	recent := append([]Clean(nil), cleans...)
+	slices.Reverse(recent) // equal times: the last appended comes first
 	sort.SliceStable(recent, func(i, j int) bool { return recent[i].At > recent[j].At })
 	if len(recent) > wireCleans {
 		recent = recent[:wireCleans]
