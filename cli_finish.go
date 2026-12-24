@@ -31,6 +31,7 @@ type scanResult struct {
 	text        func(w io.Writer, s scanResult) // the plain-text listing
 	warning     string                          // shown in the checklist, e.g. unreadable settings
 	snap        *history.Scan                   // history snapshot to store; nil stores none
+	yesNote     string                          // extra line --yes prints after its summary
 }
 
 func (e *cliEnv) disk(path string) *engine.Disk {
@@ -237,6 +238,9 @@ func (e *cliEnv) autoClean(s scanResult, m modeFlags) (cleanRun, int) {
 		return ran, e.writeJSON(s, cr)
 	}
 	printSummary(e.stdout, e.stderr, res, m.dryRun)
+	if s.yesNote != "" {
+		fmt.Fprintln(e.stdout, s.yesNote)
+	}
 	if len(cr.Errors) > 0 {
 		return ran, exitError
 	}

@@ -244,6 +244,8 @@ func (e *cliEnv) run(args []string) int {
 		switch args[0] {
 		case "history":
 			return e.runHistoryCommand(args[1:])
+		case "toolchains":
+			return e.runToolchains(args[1:])
 		}
 	}
 	return e.runRoot(args)
@@ -356,7 +358,7 @@ func (e *cliEnv) absPaths(ps []string) []string {
 }
 
 func (e *cliEnv) runRoot(args []string) int {
-	fs := e.newFlagSet("dscan", "dscan [history] [flags]")
+	fs := e.newFlagSet("dscan", "dscan [toolchains|history] [flags]")
 	var mode modeFlags
 	mode.register(fs)
 	var scope scopeFlags
