@@ -13,3 +13,12 @@ func TestIsServeMode(t *testing.T) {
 		t.Fatal("flags are not serve")
 	}
 }
+
+func TestIsHistoryMode(t *testing.T) {
+	if !isHistoryMode([]string{"dscan", "history"}) || !isHistoryMode([]string{"dscan", "history", "--clear"}) {
+		t.Fatal("history should be detected")
+	}
+	if isHistoryMode([]string{"dscan"}) || isHistoryMode([]string{"dscan", "--yes"}) {
+		t.Fatal("no subcommand / flags are not history")
+	}
+}

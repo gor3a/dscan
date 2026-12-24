@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"runtime"
 	"strings"
+	"time"
 
 	tea "github.com/charmbracelet/bubbletea"
 
@@ -44,6 +45,92 @@ var errNoHome = errors.New("home directory unknown (is $HOME set?)")
 const notifyThreshold = 500 << 20 // 500 MiB — below this, don't nag
 
 func isNotifyMode(args []string) bool { return len(args) > 1 && args[1] == "notify" }
+
+func isHistoryMode(args []string) bool { return len(args) > 1 && args[1] == "history" }
+
+// recordScan stores a snapshot of a finished cleanup scan and returns it. It is
+// stamped with the time the scan started.
+func recordScan(hist *history.Store, items []rules.Item, source, home string, started time.Time) history.Scan {
+	d, _ := engine.DiskUsage(home)
+	sc := history.NewScan(items, source, "cleanup", "", d.Free, d.Total, started)
+	_ = hist.RecordScan(sc)
+	return sc
+}
+
+// recordClean logs a clean that really ran. Dry runs and empty cleans are not
+// history.
+func recordClean(hist *history.Store, res clean.Result, source string, dry bool, now time.Time) {
+	if dry || len(res.Actions) == 0 {
+		return
+	}
+	_ = hist.RecordClean(history.NewClean(res, source, "cleanup", now))
+}
+
+// runHistory implements `dscan history [--clear]`.
+func runHistory(w io.Writer, hist *history.Store, wipe bool, now time.Time) {
+	if hist == nil {
+		fmt.Fprintln(w, "History is off (DSCAN_NO_HISTORY is set, or no config directory was found).")
+		return
+	}
+	if wipe {
+		if err := hist.Clear(); err != nil {
+			fmt.Fprintln(w, "Could not clear history:", err)
+			return
+		}
+		fmt.Fprintln(w, "History cleared.")
+		return
+	}
+	cleans, scans := hist.Load()
+	if len(cleans) == 0 && len(scans) == 0 {
+		fmt.Fprintln(w, "No history yet.")
+		return
+	}
+	sum := history.Summarize(cleans, scans, now)
+	day := func(at int64) string { return time.Unix(at, 0).Format("2006-01-02") }
+
+	if sum.Cleans == 0 {
+		fmt.Fprintln(w, "No cleans recorded yet.") // scans only so far
+	} else {
+		plural := "s"
+		if sum.Cleans == 1 {
+			plural = ""
+		}
+		fmt.Fprintf(w, "Freed %s across %d clean%s since %s", humized(sum.Freed+sum.Trashed), sum.Cleans, plural, day(sum.Since))
+		if sum.Trashed > 0 {
+			fmt.Fprintf(w, " (%s of it to the Trash)", humized(sum.Trashed))
+		}
+		fmt.Fprintln(w, ".")
+	}
+	if rg := sum.Regrowth; len(rg.Items) > 0 {
+		fmt.Fprintf(w, "\nGrown back since you cleaned (as of %s):\n", day(rg.AsOf))
+		for i, it := range rg.Items {
+			if i == 10 {
+				break
+			}
+			fmt.Fprintf(w, "  %8s  %-22s cleaned %s, was %s\n", humized(it.Bytes), it.Label, day(it.CleanedAt), humized(it.CleanedBytes))
+		}
+	}
+	if len(sum.Recent) > 0 {
+		fmt.Fprintln(w, "\nRecent cleans:")
+		for i, c := range sum.Recent {
+			if i == 10 {
+				break
+			}
+			fmt.Fprintf(w, "  %s  %-9s  %-10s  %s  %d items\n", day(c.At), c.Source, c.Tab, cleanAmount(c), c.Count)
+		}
+	}
+}
+
+func cleanAmount(c history.Clean) string {
+	switch {
+	case c.Freed > 0 && c.Trashed > 0:
+		return humized(c.Freed) + " freed, " + humized(c.Trashed) + " to Trash"
+	case c.Trashed > 0:
+		return humized(c.Trashed) + " to Trash"
+	default:
+		return humized(c.Freed) + " freed"
+	}
+}
 
 // loadExcludes reads the desktop app's settings.json and returns its excludes
 // list, cleaned. A missing file means no excludes. An unreadable or malformed
@@ -214,7 +301,7 @@ func runNotifyArgs(args []string) {
 
 // runYes is the non-interactive mode: clean the regenerable SAFE items. It
 // refuses to scan or clean when the excluded folders are unknown.
-func runYes(home string, system, dryRun bool, settingsPath string, settingsGiven, noSettings bool) error {
+func runYes(home string, system, dryRun bool, settingsPath string, settingsGiven, noSettings bool, hist *history.Store) error {
 	excludes, err := cliExcludes(home, settingsPath, settingsGiven, noSettings)
 	if errors.Is(err, errNoHome) {
 		return fmt.Errorf("refusing to clean: %w", err)
@@ -222,15 +309,20 @@ func runYes(home string, system, dryRun bool, settingsPath string, settingsGiven
 	if err != nil {
 		return fmt.Errorf("excluded folders unknown, refusing to clean (fix the settings file or pass --no-settings): %w", err)
 	}
+	started := time.Now()
 	items := engine.ScanAll(runtime.GOOS, home, system, nil, nil, excludes)
-	report(clean.Run(engine.AutoSafeSelection(items), clean.Options{DryRun: dryRun}), dryRun)
+	recordScan(hist, items, "cli", home, started)
+	res := clean.Run(engine.AutoSafeSelection(items), clean.Options{DryRun: dryRun})
+	recordClean(hist, res, "cli", dryRun, time.Now())
+	report(res, dryRun)
 	return nil
 }
 
 func main() {
+	hist := history.Open(history.DefaultDir())
 	if isServeMode(os.Args) {
 		home, _ := os.UserHomeDir()
-		if err := serve.Run(os.Stdin, os.Stdout, runtime.GOOS, home, history.Open(history.DefaultDir())); err != nil {
+		if err := serve.Run(os.Stdin, os.Stdout, runtime.GOOS, home, hist); err != nil {
 			fmt.Fprintln(os.Stderr, "serve error:", err)
 			os.Exit(1)
 		}
@@ -239,6 +331,11 @@ func main() {
 
 	if isNotifyMode(os.Args) {
 		runNotifyArgs(os.Args)
+		return
+	}
+
+	if isHistoryMode(os.Args) {
+		runHistory(os.Stdout, hist, len(os.Args) > 2 && os.Args[2] == "--clear", time.Now())
 		return
 	}
 
@@ -260,7 +357,7 @@ func main() {
 	// Non-interactive mode: clean the regenerable SAFE items and exit. Useful
 	// for scripts/CI and any context without a TTY.
 	if *flagYes {
-		if err := runYes(home, *flagSystem, *flagDryRun, *flagSettings, settingsGiven, *flagNoSettings); err != nil {
+		if err := runYes(home, *flagSystem, *flagDryRun, *flagSettings, settingsGiven, *flagNoSettings, hist); err != nil {
 			fmt.Fprintln(os.Stderr, "dscan:", err)
 			os.Exit(1)
 		}
@@ -273,7 +370,9 @@ func main() {
 		warning = "WARNING: excluded folders unknown, protected folders may be listed: " + err.Error()
 		fmt.Fprintln(os.Stderr, "dscan:", warning)
 	}
+	started := time.Now()
 	items := engine.ScanAll(runtime.GOOS, home, *flagSystem, nil, nil, excludes)
+	recordScan(hist, items, "cli", home, started)
 
 	m := newProgram(items)
 	m.warning = warning
@@ -288,6 +387,7 @@ func main() {
 		return
 	}
 	res := clean.Run(pm.model.Selected(), clean.Options{DryRun: *flagDryRun})
+	recordClean(hist, res, "cli", *flagDryRun, time.Now())
 	report(res, *flagDryRun)
 }
 

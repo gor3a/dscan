@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"os"
@@ -14,6 +15,7 @@ import (
 
 	"github.com/gor3a/disk-scan/internal/clean"
 	"github.com/gor3a/disk-scan/internal/engine"
+	"github.com/gor3a/disk-scan/internal/history"
 	"github.com/gor3a/disk-scan/internal/rules"
 )
 
@@ -400,7 +402,7 @@ func TestRunYes(t *testing.T) {
 			home, blob := fixtureHome(t)
 			path, given, ignore := c.setup(t, home)
 
-			err := runYes(home, false, false, path, given, ignore)
+			err := runYes(home, false, false, path, given, ignore, nil)
 
 			if (err != nil) != c.wantErr {
 				t.Errorf("err = %v, wantErr %v", err, c.wantErr)
@@ -529,5 +531,75 @@ func TestStrayArgumentRefused(t *testing.T) {
 	var exit *exec.ExitError
 	if !errors.As(err, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), "unexpected argument") {
 		t.Errorf("want exit 2 and a refusal, got %v: %s", err, out)
+	}
+}
+
+func TestRecordScanAndClean(t *testing.T) {
+	home := t.TempDir()
+	hist := history.Open(t.TempDir())
+	items := []rules.Item{
+		{Path: filepath.Join(home, ".npm"), Label: "npm cache", Bytes: 500, Tier: rules.Safe},
+		{Path: filepath.Join(home, "Movies"), Label: "Movies", Bytes: 900, Tier: rules.Review},
+	}
+	now := time.Unix(1000, 0)
+	sc := recordScan(hist, items, "cli", home, now)
+	if sc.Reclaimable != 500 || sc.Source != "cli" || sc.Kind != "cleanup" || sc.Total <= 0 {
+		t.Fatalf("returned snapshot wrong: %+v", sc)
+	}
+	res := clean.Result{Actions: []clean.Action{{Item: items[0], Method: rules.Remove}}}
+	recordClean(hist, res, "cli", true, now)             // dry run: nothing
+	recordClean(hist, clean.Result{}, "cli", false, now) // nothing attempted: nothing
+	recordClean(hist, res, "cli", false, now)
+
+	cleans, scans := hist.Load()
+	if len(scans) != 1 || len(cleans) != 1 {
+		t.Fatalf("want 1 snapshot and 1 clean, got %d and %d", len(scans), len(cleans))
+	}
+	if c := cleans[0]; c.Source != "cli" || c.Tab != "cleanup" || c.Freed != 500 || c.At != 1000 {
+		t.Fatalf("clean record wrong: %+v", c)
+	}
+}
+
+func TestRunHistory(t *testing.T) {
+	const gib = int64(1 << 30)
+	hist := history.Open(t.TempDir())
+	_ = hist.RecordClean(history.Clean{At: 1000, Source: "desktop", Tab: "projects", Freed: 3 * gib, Trashed: gib, Count: 4,
+		Items: []history.CleanItem{{Path: "/h/.npm", Label: "npm cache", Bytes: 3 * gib, Method: "remove"}}})
+	_ = hist.RecordScan(history.Scan{At: 2000, Source: "cli", Kind: "cleanup",
+		Items: []history.ScanItem{{Path: "/h/.npm", Label: "npm cache", Bytes: 2 * gib}}})
+
+	var out bytes.Buffer
+	runHistory(&out, hist, false, time.Unix(3000, 0))
+	got := out.String()
+	for _, want := range []string{
+		"Freed 4.0GB across 1 clean since ",
+		"(1.0GB of it to the Trash)",
+		"Grown back since you cleaned",
+		"2.0GB  npm cache",
+		"was 3.0GB",
+		"Recent cleans:",
+		"desktop",
+		"3.0GB freed, 1.0GB to Trash",
+		"4 items",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output is missing %q:\n%s", want, got)
+		}
+	}
+
+	out.Reset()
+	runHistory(&out, hist, true, time.Unix(3000, 0))
+	if !strings.Contains(out.String(), "History cleared.") {
+		t.Errorf("clear should confirm, got %q", out.String())
+	}
+	out.Reset()
+	runHistory(&out, hist, false, time.Unix(3000, 0))
+	if !strings.Contains(out.String(), "No history yet.") {
+		t.Errorf("empty history should say so, got %q", out.String())
+	}
+	out.Reset()
+	runHistory(&out, nil, false, time.Unix(3000, 0))
+	if !strings.Contains(out.String(), "History is off") {
+		t.Errorf("nil store should say history is off, got %q", out.String())
 	}
 }
