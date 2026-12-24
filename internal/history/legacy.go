@@ -11,11 +11,19 @@ import (
 // engine: a JSON array of {at, freed, trashed, items, tab}, items being a count.
 const legacyFile = "history.json"
 
-// importLegacy converts the old file into item-less clean records, once, so an
-// upgrade does not reset the all-time total. Removing the file is the claim:
-// if two processes race, only the one whose Remove succeeds imports.
+// importLegacy converts the old file into item-less clean records, so an
+// upgrade does not reset the all-time total. The old file is removed only after
+// the records are safely written. A failed import is retried on the next Open,
+// and records already stored are not added again.
 func (s *Store) importLegacy() {
 	path := filepath.Join(s.dir, legacyFile)
+	if _, err := os.Stat(path); err != nil {
+		return // the usual case: nothing to import, nothing to lock
+	}
+	// One lock from reading the old file to removing it, so a second process
+	// finds it gone. update cannot be used here: it takes the lock itself.
+	unlock := s.lock()
+	defer unlock()
 	b, err := os.ReadFile(path)
 	if err != nil {
 		return
@@ -24,7 +32,21 @@ func (s *Store) importLegacy() {
 	if json.Unmarshal(b, &raw) != nil {
 		return // not a history array: leave it alone
 	}
-	var recs []Clean
+	dst := filepath.Join(s.dir, cleansFile)
+	cur, err := readLines[Clean](dst)
+	if err != nil {
+		return
+	}
+	type key struct {
+		at, freed, trashed int64
+		count              int
+		source, tab        string
+	}
+	keyOf := func(c Clean) key { return key{c.At, c.Freed, c.Trashed, c.Count, c.Source, c.Tab} }
+	stored := map[key]bool{}
+	for _, c := range cur {
+		stored[keyOf(c)] = true
+	}
 	for _, r := range raw {
 		var e struct {
 			At      int64  `json:"at"`
@@ -36,14 +58,14 @@ func (s *Store) importLegacy() {
 		if json.Unmarshal(r, &e) != nil || e.At <= 0 {
 			continue
 		}
-		recs = append(recs, Clean{At: e.At, Source: "desktop", Tab: e.Tab, Freed: e.Freed, Trashed: e.Trashed, Count: e.Items})
-	}
-	_ = update(s, cleansFile, func(cur []Clean) []Clean {
-		if os.Remove(path) != nil {
-			return cur
+		c := Clean{At: e.At, Source: "desktop", Tab: e.Tab, Freed: e.Freed, Trashed: e.Trashed, Count: e.Items}
+		if !stored[keyOf(c)] {
+			cur = append(cur, c)
 		}
-		cur = append(cur, recs...)
-		sort.SliceStable(cur, func(i, j int) bool { return cur[i].At < cur[j].At })
-		return cur
-	})
+	}
+	sort.SliceStable(cur, func(i, j int) bool { return cur[i].At < cur[j].At })
+	if writeLines(dst, cur) != nil {
+		return // keep history.json for the next Open
+	}
+	_ = os.Remove(path)
 }
