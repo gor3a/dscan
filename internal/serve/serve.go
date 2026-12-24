@@ -263,15 +263,20 @@ func (s *server) runScanProjects(tab, root string, cancel <-chan struct{}, exclu
 	if root == "" {
 		root = s.home
 	}
-	if d, err := engine.DiskUsage(root); err == nil {
+	started := time.Now() // stamps the snapshot, see runScan
+	d, derr := engine.DiskUsage(root)
+	if derr == nil {
 		s.emit(Event{Event: "disk", Tab: tab, Disk: &diskInfo{Used: d.Used, Free: d.Free, Total: d.Total}})
 	}
 	n := 0
 	var bytes int64
+	var found []rules.Item // every artifact of this scan, for the history snapshot
 	engine.FindProjects(root, func(p engine.Project) {
 		dto := projectDTO(p)
+		it := rules.Item{Path: p.Path, Label: dto.Label, Bytes: p.Bytes, Tier: rules.Safe, Method: rules.Remove}
+		found = append(found, it)
 		s.mu.Lock()
-		s.recordID(tab, dto.ID, rules.Item{Path: p.Path, Label: dto.Label, Bytes: p.Bytes, Tier: rules.Safe, Method: rules.Remove})
+		s.recordID(tab, dto.ID, it)
 		s.rootOf[dto.ID] = p.Root
 		s.mu.Unlock()
 		s.emit(Event{Event: "item", Tab: tab, Item: &dto})
@@ -280,6 +285,9 @@ func (s *server) runScanProjects(tab, root string, cancel <-chan struct{}, exclu
 		s.emit(Event{Event: "progress", Tab: tab, Phase: "projects", Scanned: n, Bytes: bytes, Path: p.Path})
 	}, cancel, excludes)
 	s.emit(Event{Event: "scanDone", Tab: tab, Reclaimable: bytes})
+	if !canceledCh(cancel) {
+		s.recordScan(history.NewScan(found, "desktop", "projects", root, d.Free, d.Total, started))
+	}
 }
 
 func (s *server) runScanToolchains(tab string, cancel <-chan struct{}) {

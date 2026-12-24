@@ -275,6 +275,14 @@ func regrowthAfterMidScanClean(t *testing.T, home, path string, scan func(*serve
 	if len(cleans) != 1 || len(scans) != 1 {
 		t.Fatalf("want one clean and one snapshot, got %d and %d", len(cleans), len(scans))
 	}
+	// Without this, "nothing grew back" also passes for a scan that never saw path.
+	recorded := false
+	for _, it := range scans[0].Items {
+		recorded = recorded || it.Path == path
+	}
+	if !recorded {
+		t.Fatalf("the snapshot does not hold %s: %+v", path, scans[0].Items)
+	}
 	return history.Regrowth(cleans, scans)
 }
 
@@ -285,5 +293,62 @@ func TestServeCleanDuringScanIsNotRegrowth(t *testing.T) {
 	rg := regrowthAfterMidScanClean(t, home, npm, func(s *server) { s.runScan("cleanup", false, nil, nil) })
 	if len(rg.Items) != 0 {
 		t.Fatalf("an item cleaned while the scan ran has not grown back: %+v", rg)
+	}
+}
+
+func TestServeProjectsScanWritesASnapshot(t *testing.T) {
+	root := t.TempDir()
+	nm := filepath.Join(root, "proj", "node_modules")
+	mkfile(t, filepath.Join(nm, "x", "f"), 2<<20)
+	mkfile(t, filepath.Join(root, "proj", "main.js"), 1)
+	s, hist := histSession(t, "darwin", root)
+	_ = hist.RecordClean(history.Clean{At: 1000, Source: "desktop", Tab: "projects", Freed: 8 << 20, Count: 1,
+		Items: []history.CleanItem{{Path: nm, Label: "proj", Bytes: 8 << 20, Method: "remove"}}})
+	s.send(`{"cmd":"scan","kind":"projects","root":"` + root + `"}`)
+	s.waitCount("history", 1)
+	evs := s.finish()
+
+	if done, h := lastIndex(evs, "scanDone"), lastIndex(evs, "history"); h < done {
+		t.Fatalf("the history event must come after scanDone (scanDone=%d history=%d)", done, h)
+	}
+	_, scans := hist.Load()
+	if len(scans) != 1 {
+		t.Fatalf("want one snapshot, got %+v", scans)
+	}
+	sc := scans[0]
+	if sc.Kind != "projects" || sc.Root != root || sc.Source != "desktop" || sc.Reclaimable != 2<<20 || sc.Count != 1 {
+		t.Fatalf("snapshot wrong: %+v", sc)
+	}
+	if len(sc.Items) != 1 || sc.Items[0].Path != nm || sc.Items[0].Label != "proj" {
+		t.Fatalf("snapshot items wrong: %+v", sc.Items)
+	}
+	rg := evs[lastIndex(evs, "history")].History.Regrowth
+	if len(rg.Items) != 1 || rg.Items[0].Kind != "projects" || rg.Items[0].Bytes != 2<<20 {
+		t.Fatalf("a cleaned node_modules that is back should be reported: %+v", rg)
+	}
+}
+
+func TestServeCancelledProjectsScanWritesNoSnapshot(t *testing.T) {
+	root := t.TempDir()
+	mkfile(t, filepath.Join(root, "proj", "node_modules", "x", "f"), 4096)
+	hist := history.Open(t.TempDir())
+	s := &server{opts: serveOpts{hist: hist}, home: root, goos: "darwin",
+		enc: json.NewEncoder(io.Discard), byID: map[string]rules.Item{},
+		tabIDs: map[string]map[string]struct{}{}, cancels: map[string]chan struct{}{}, rootOf: map[string]string{}}
+	cancel := make(chan struct{})
+	close(cancel)
+	s.runScanProjects("projects", root, cancel, nil)
+	if _, scans := hist.Load(); len(scans) != 0 {
+		t.Fatalf("a cancelled scan must not be recorded, got %+v", scans)
+	}
+}
+
+func TestServeCleanDuringProjectsScanIsNotRegrowth(t *testing.T) {
+	root := t.TempDir()
+	nm := filepath.Join(root, "proj", "node_modules")
+	mkfile(t, filepath.Join(nm, "x", "f"), 2<<20)
+	rg := regrowthAfterMidScanClean(t, root, nm, func(s *server) { s.runScanProjects("projects", root, nil, nil) })
+	if len(rg.Items) != 0 {
+		t.Fatalf("an artifact cleaned while the scan ran has not grown back: %+v", rg)
 	}
 }
