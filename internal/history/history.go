@@ -88,12 +88,15 @@ func DefaultDir() string {
 	return filepath.Join(base, "dscan")
 }
 
-// Open returns a store for dir, or nil (history off) when dir is empty.
+// Open returns a store for dir, or nil (history off) when dir is empty. It
+// also imports the desktop app's pre-engine history.json if one is there.
 func Open(dir string) *Store {
 	if dir == "" {
 		return nil
 	}
-	return &Store{dir: dir}
+	s := &Store{dir: dir}
+	s.importLegacy()
+	return s
 }
 
 // RecordClean adds a clean record and applies the clean retention rule.
