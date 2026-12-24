@@ -67,24 +67,24 @@ func recordClean(hist *history.Store, res clean.Result, source string, dry bool,
 	_ = hist.RecordClean(history.NewClean(res, source, "cleanup", now))
 }
 
-// runHistory implements `dscan history [--clear]`.
-func runHistory(w io.Writer, hist *history.Store, wipe bool, now time.Time) {
+// runHistory implements `dscan history [--clear]`. Only a failed clear is an
+// error.
+func runHistory(w io.Writer, hist *history.Store, wipe bool, now time.Time) error {
 	if hist == nil {
 		fmt.Fprintln(w, "History is off (DSCAN_NO_HISTORY is set, or no config directory was found).")
-		return
+		return nil
 	}
 	if wipe {
 		if err := hist.Clear(); err != nil {
-			fmt.Fprintln(w, "Could not clear history:", err)
-			return
+			return fmt.Errorf("could not clear history: %w", err)
 		}
 		fmt.Fprintln(w, "History cleared.")
-		return
+		return nil
 	}
 	cleans, scans := hist.Load()
 	if len(cleans) == 0 && len(scans) == 0 {
 		fmt.Fprintln(w, "No history yet.")
-		return
+		return nil
 	}
 	sum := history.Summarize(cleans, scans, now)
 	day := func(at int64) string { return time.Unix(at, 0).Format("2006-01-02") }
@@ -120,6 +120,7 @@ func runHistory(w io.Writer, hist *history.Store, wipe bool, now time.Time) {
 			fmt.Fprintf(w, "  %s  %-9s  %-10s  %s  %d items\n", day(c.At), c.Source, c.Tab, cleanAmount(c), c.Count)
 		}
 	}
+	return nil
 }
 
 func cleanAmount(c history.Clean) string {
@@ -401,7 +402,20 @@ func main() {
 	}
 
 	if isHistoryMode(os.Args) {
-		runHistory(os.Stdout, hist, len(os.Args) > 2 && os.Args[2] == "--clear", time.Now())
+		// Anything but the two documented forms is refused: --clear deletes.
+		wipe := len(os.Args) == 3 && os.Args[2] == "--clear"
+		if len(os.Args) > 2 && !wipe {
+			bad := os.Args[2]
+			if bad == "--clear" {
+				bad = os.Args[3]
+			}
+			fmt.Fprintf(os.Stderr, "dscan: unexpected argument %q\n", bad)
+			os.Exit(2)
+		}
+		if err := runHistory(os.Stdout, hist, wipe, time.Now()); err != nil {
+			fmt.Fprintln(os.Stderr, "dscan:", err)
+			os.Exit(1)
+		}
 		return
 	}
 

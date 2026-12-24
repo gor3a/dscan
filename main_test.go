@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -629,7 +630,7 @@ func TestRecordScanAndClean(t *testing.T) {
 	}
 	now := time.Unix(1000, 0)
 	sc := recordScan(hist, items, "cli", home, now)
-	if sc.Reclaimable != 500 || sc.Source != "cli" || sc.Kind != "cleanup" || sc.Total <= 0 {
+	if sc.Reclaimable != 500 || sc.Source != "cli" || sc.Kind != "cleanup" || sc.At != 1000 || sc.Total <= 0 {
 		t.Fatalf("returned snapshot wrong: %+v", sc)
 	}
 	res := clean.Result{Actions: []clean.Action{{Item: items[0], Method: rules.Remove}}}
@@ -640,6 +641,9 @@ func TestRecordScanAndClean(t *testing.T) {
 	cleans, scans := hist.Load()
 	if len(scans) != 1 || len(cleans) != 1 {
 		t.Fatalf("want 1 snapshot and 1 clean, got %d and %d", len(scans), len(cleans))
+	}
+	if scans[0].At != 1000 {
+		t.Errorf("stored snapshot At = %d, want the scan's start time", scans[0].At)
 	}
 	if c := cleans[0]; c.Source != "cli" || c.Tab != "cleanup" || c.Freed != 500 || c.At != 1000 {
 		t.Fatalf("clean record wrong: %+v", c)
@@ -687,5 +691,98 @@ func TestRunHistory(t *testing.T) {
 	runHistory(&out, nil, false, time.Unix(3000, 0))
 	if !strings.Contains(out.String(), "History is off") {
 		t.Errorf("nil store should say history is off, got %q", out.String())
+	}
+}
+
+// TestHistoryArguments runs main in a child process against a seeded store under
+// a temp HOME. Only `history` and `history --clear` are accepted.
+func TestHistoryArguments(t *testing.T) {
+	if args := os.Getenv("DSCAN_TEST_HISTORY_ARGS"); args != "" {
+		os.Args = append([]string{"dscan", "history"}, strings.Fields(args)...)
+		main()
+		os.Exit(0)
+	}
+	cases := []struct {
+		args    string
+		refused string // the argument named in the refusal; "" means accepted
+	}{
+		{"--clear --dry-run", "--dry-run"},
+		{"--cleer", "--cleer"},
+		{"--help", "--help"},
+		{"extra", "extra"},
+		{"--clear", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.args, func(t *testing.T) {
+			home, _ := fixtureHome(t)
+			t.Setenv("DSCAN_NO_HISTORY", "")
+			// The desktop app's directory is also where the engine keeps history.
+			dir := filepath.Dir(desktopSettingsPaths(runtime.GOOS, home, "")[0])
+			if err := history.Open(dir).RecordClean(history.Clean{At: 1000, Source: "cli", Freed: 1}); err != nil {
+				t.Fatal(err)
+			}
+			seeded := filepath.Join(dir, "cleans.jsonl")
+			before, err := os.ReadFile(seeded)
+			if err != nil {
+				t.Fatal(err)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
+			defer cancel()
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestHistoryArguments$")
+			cmd.Env = append(os.Environ(), "DSCAN_TEST_HISTORY_ARGS="+c.args)
+
+			out, runErr := cmd.CombinedOutput()
+
+			after, readErr := os.ReadFile(seeded)
+			if c.refused == "" {
+				if runErr != nil || !errors.Is(readErr, os.ErrNotExist) {
+					t.Errorf("want the history cleared, got %v, %v: %s", runErr, readErr, out)
+				}
+				return
+			}
+			var exit *exec.ExitError
+			want := fmt.Sprintf("dscan: unexpected argument %q", c.refused)
+			if !errors.As(runErr, &exit) || exit.ExitCode() != 2 || !strings.Contains(string(out), want) {
+				t.Errorf("want exit 2 and %s, got %v: %s", want, runErr, out)
+			}
+			if readErr != nil || !bytes.Equal(before, after) {
+				t.Errorf("history must be untouched: %v", readErr)
+			}
+		})
+	}
+}
+
+func TestRunYesRecords(t *testing.T) {
+	home, blob := fixtureHome(t)
+	hist := history.Open(t.TempDir())
+
+	if err := runYes(home, false, true, "", false, false, hist); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(blob); err != nil {
+		t.Fatalf("dry run must not delete: %v", err)
+	}
+	if cleans, scans := hist.Load(); len(scans) != 1 || len(cleans) != 0 {
+		t.Fatalf("dry run: want 1 snapshot and no clean, got %d and %d", len(scans), len(cleans))
+	}
+
+	if err := runYes(home, false, false, "", false, false, hist); err != nil {
+		t.Fatal(err)
+	}
+	if cleans, _ := hist.Load(); len(cleans) != 1 || cleans[0].Source != "cli" {
+		t.Fatalf("real run: want 1 cli clean, got %+v", cleans)
+	}
+}
+
+func TestRunHistoryClearFailure(t *testing.T) {
+	dir := t.TempDir()
+	hist := history.Open(dir)
+	// A non-empty directory where the file belongs cannot be removed, even by root.
+	mkfile(t, filepath.Join(dir, "cleans.jsonl", "x"), 1)
+
+	var out bytes.Buffer
+	err := runHistory(&out, hist, true, time.Unix(3000, 0))
+	if err == nil || strings.Contains(out.String(), "History cleared.") {
+		t.Errorf("want an error and no confirmation, got %v, %q", err, out.String())
 	}
 }
