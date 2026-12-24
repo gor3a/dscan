@@ -16,6 +16,7 @@ import (
 
 	"github.com/gor3a/disk-scan/internal/clean"
 	"github.com/gor3a/disk-scan/internal/engine"
+	"github.com/gor3a/disk-scan/internal/history"
 	"github.com/gor3a/disk-scan/internal/notify"
 	"github.com/gor3a/disk-scan/internal/rules"
 	"github.com/gor3a/disk-scan/internal/serve"
@@ -229,7 +230,7 @@ func runYes(home string, system, dryRun bool, settingsPath string, settingsGiven
 func main() {
 	if isServeMode(os.Args) {
 		home, _ := os.UserHomeDir()
-		if err := serve.Run(os.Stdin, os.Stdout, runtime.GOOS, home); err != nil {
+		if err := serve.Run(os.Stdin, os.Stdout, runtime.GOOS, home, history.Open(history.DefaultDir())); err != nil {
 			fmt.Fprintln(os.Stderr, "serve error:", err)
 			os.Exit(1)
 		}
