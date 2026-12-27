@@ -34,15 +34,13 @@ func defaultGitOpts(goos string) gitOpts {
 // gitStates reports, for each distinct project root that lives inside a git
 // repository, whether the work tree under that root has uncommitted changes.
 // Roots outside any repository get no entry; roots whose check failed, timed
-// out or never got to run before ctx expired are reported "unknown". git being
-// unavailable yields no entries at all.
+// out or never got to run before ctx expired are reported "unknown", and so is
+// every repository root when git is unavailable.
 func gitStates(ctx context.Context, roots []string, o gitOpts) []gitState {
 	gitPath, err := o.lookPath("git")
-	if err != nil {
-		return nil
-	}
-	if o.goos == "darwin" && gitPath == "/usr/bin/git" && !o.cltOK() {
-		return nil // the macOS git stub would open the Command Line Tools installer
+	available := err == nil
+	if available && o.goos == "darwin" && gitPath == "/usr/bin/git" {
+		available = o.cltOK() // the macOS git stub would open the Command Line Tools installer
 	}
 
 	seen := map[string]bool{}
@@ -62,8 +60,8 @@ func gitStates(ctx context.Context, roots []string, o gitOpts) []gitState {
 	var wg sync.WaitGroup
 	for i, root := range repos {
 		out[i] = gitState{Project: root, State: "unknown"}
-		if ctx.Err() != nil {
-			continue // budget gone: stays unknown
+		if !available || ctx.Err() != nil {
+			continue // no git or budget gone: stays unknown
 		}
 		select {
 		case sem <- struct{}{}:

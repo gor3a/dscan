@@ -39,7 +39,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Clean up no longer offers all of `~/Library/Caches` (macOS) or `~/.cache`
   (Linux) as one SAFE item. Only the catalogued caches are offered, so the
   pre-selected total can be smaller than in 0.9.0.
-- Xcode DerivedData is locked while Xcode is running.
+- Xcode DerivedData is locked while Xcode is running, checked again at the
+  moment of cleaning.
 - Electron 43 (was 31).
 
 ### Fixed
