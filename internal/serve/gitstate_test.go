@@ -88,8 +88,10 @@ func TestGitStatesDirtyCleanAndNonRepo(t *testing.T) {
 func TestGitStatesGitAbsent(t *testing.T) {
 	o := stubOpts(func(context.Context, string) (string, error) { t.Fatal("must not run"); return "", nil })
 	o.lookPath = func(string) (string, error) { return "", exec.ErrNotFound }
-	if got := gitStates(context.Background(), []string{fakeRepo(t)}, o); len(got) != 0 {
-		t.Errorf("git absent -> no entries, got %+v", got)
+	repo, plain := fakeRepo(t), t.TempDir()
+	got := gitStates(context.Background(), []string{repo, plain}, o)
+	if len(got) != 1 || gitStateOf(got, repo) != "unknown" {
+		t.Errorf("git absent -> the repo is unknown and the plain folder has no entry, got %+v", got)
 	}
 }
 
@@ -270,9 +272,13 @@ func TestGitStatesToolsCheckHonoursTheBudget(t *testing.T) {
 	o.run = func(context.Context, string) (string, error) { t.Error("git must not run"); return "", nil }
 	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
 	defer cancel()
+	repo := fakeRepo(t)
 	start := time.Now()
-	gitStates(ctx, []string{fakeRepo(t)}, o)
+	got := gitStates(ctx, []string{repo}, o)
 	if took := time.Since(start); took > 15*time.Second {
 		t.Errorf("took %s with a budget of 100ms", took)
+	}
+	if len(got) != 1 || gitStateOf(got, repo) != "unknown" {
+		t.Errorf("the repo nobody checked must be unknown, got %+v", got)
 	}
 }

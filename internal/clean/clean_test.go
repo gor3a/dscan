@@ -184,3 +184,33 @@ func TestRemovingAMissingPathFreesNothing(t *testing.T) {
 		t.Error("a dry run plans, it does not look at the disk")
 	}
 }
+
+func TestGuardIsCheckedWhenCleaning(t *testing.T) {
+	old := procSnapshot
+	defer func() { procSnapshot = old }()
+	dir := filepath.Join(t.TempDir(), "DerivedData")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// Scanned while Xcode was closed, so the item is SAFE.
+	items := []rules.Item{{Path: dir, Label: "Xcode DerivedData", Bytes: 10, Tier: rules.Safe, GuardProcess: "Xcode"}}
+
+	procSnapshot = func() map[string]bool { return map[string]bool{"xcode": true} }
+	for _, dry := range []bool{true, false} {
+		res := Run(items, Options{DryRun: dry})
+		if len(res.Actions) != 1 || res.Actions[0].Err == nil || res.FreedBytesOrPlanned(dry) != 0 {
+			t.Fatalf("dry=%v: must refuse while Xcode runs: %+v", dry, res)
+		}
+		if _, err := os.Stat(dir); err != nil {
+			t.Fatalf("dry=%v: folder must survive: %v", dry, err)
+		}
+	}
+
+	procSnapshot = func() map[string]bool { return nil }
+	if res := Run(items, Options{}); res.Actions[0].Err != nil || res.FreedBytes != 10 {
+		t.Fatalf("must clean once Xcode is closed: %+v", res)
+	}
+	if _, err := os.Stat(dir); !os.IsNotExist(err) {
+		t.Fatal("folder should be gone")
+	}
+}

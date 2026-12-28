@@ -98,7 +98,6 @@ func TestCheckRisksExpiredContextIsTimedOut(t *testing.T) {
 }
 
 // Without a usable git the CLI must be able to say that nothing was checked.
-// The sidecar's gitStates still reports no entries (TestGitStatesGitAbsent).
 func TestCheckRisksUnusableGitIsUnknown(t *testing.T) {
 	check := func(t *testing.T, goos string) {
 		t.Helper()

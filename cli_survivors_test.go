@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
@@ -218,6 +219,19 @@ func TestAnUnreadableSurvivorIsNotCountedAsFreed(t *testing.T) {
 	cr := c.jsonOut(t).Clean
 	if code != exitError || cr.Freed != 0 || len(cr.Cleaned) != 0 || len(cr.Errors) != 1 || !strings.Contains(cr.Errors[0].Message, stillThere) {
 		t.Errorf("code=%d clean=%+v", code, cr)
+	}
+}
+
+// Refused because Xcode was opened after the scan: nothing was deleted, so the
+// message must not say that some of it may be.
+func TestAGuardRefusalIsNotCalledPartial(t *testing.T) {
+	refused := fmt.Errorf("skipped: Xcode %w", clean.ErrRunning)
+	res := clean.Result{Actions: []clean.Action{
+		{Item: rules.Item{Path: t.TempDir(), Bytes: 5}, Method: rules.Remove, Err: refused},
+	}}
+	got := flagSurvivors(res, false)
+	if err := got.Actions[0].Err; err == nil || err.Error() != "skipped: Xcode is running" || got.FreedBytes != 0 {
+		t.Errorf("err=%v freed=%d", err, got.FreedBytes)
 	}
 }
 

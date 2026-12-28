@@ -365,6 +365,9 @@ func flagSurvivors(res clean.Result, dry bool) clean.Result {
 		if a.Method != rules.Remove || a.Item.Path == "" {
 			continue
 		}
+		if errors.Is(a.Err, clean.ErrRunning) {
+			continue // refused before anything was touched
+		}
 		if a.Err != nil {
 			res.Actions[i].Err = fmt.Errorf("stopped part-way, some of it may already be deleted: %w", a.Err)
 			continue

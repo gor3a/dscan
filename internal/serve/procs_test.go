@@ -208,3 +208,44 @@ func TestLockersOfMatchesThroughASymlinkedParent(t *testing.T) {
 		t.Fatalf("lsof prints resolved paths; a symlinked plan path must still match, got %+v", procs)
 	}
 }
+
+func TestLockersOfFindsProcessUnderNonASCIIPathInCLocale(t *testing.T) {
+	if _, err := exec.LookPath("lsof"); err != nil {
+		t.Skip("lsof not installed")
+	}
+	t.Setenv("LC_ALL", "C")
+	dir := filepath.Join(t.TempDir(), "مشروع", "node_modules")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	// The sleep is a grandchild: our own children are filtered out.
+	sh := exec.Command("sh", "-c", "sleep 30 & echo $!; wait")
+	sh.Dir = dir
+	out, err := sh.StdoutPipe()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := sh.Start(); err != nil {
+		t.Fatal(err)
+	}
+	var pid int
+	if _, err := fmt.Fscan(out, &pid); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if p, err := os.FindProcess(pid); err == nil {
+			_ = p.Kill()
+		}
+		_ = sh.Wait()
+	}()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	got, unavailable := lockersOf(ctx, []planItem{{ID: "a", Path: dir}})
+	for _, p := range got {
+		if p.PID == pid && p.FD == "cwd" && p.ItemID == "a" {
+			return
+		}
+	}
+	t.Fatalf("pid %d not reported (unavailable=%v): %+v", pid, unavailable, got)
+}

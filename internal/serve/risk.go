@@ -47,9 +47,6 @@ func CheckRisks(ctx context.Context, goos string, arts []PlanArtifact) Risks {
 	go func() {
 		defer wg.Done()
 		r.Git = gitStates(ctx, roots, defaultGitOpts(goos))
-		if len(r.Git) == 0 {
-			r.Git = unknownRepos(roots)
-		}
 	}()
 	go func() {
 		defer wg.Done()
@@ -58,19 +55,4 @@ func CheckRisks(ctx context.Context, goos string, arts []PlanArtifact) Risks {
 	wg.Wait()
 	r.TimedOut = errors.Is(ctx.Err(), context.DeadlineExceeded)
 	return r
-}
-
-// unknownRepos lists each distinct root inside a git repository as unknown.
-// gitStates has an entry for every such root unless git itself is not usable,
-// so after an empty answer these are the projects nobody checked.
-func unknownRepos(roots []string) []GitStatus {
-	var out []GitStatus
-	seen := map[string]bool{"": true}
-	for _, r := range roots {
-		if !seen[r] && inGitRepo(r) {
-			out = append(out, GitStatus{Project: r, State: "unknown"})
-		}
-		seen[r] = true
-	}
-	return out
 }

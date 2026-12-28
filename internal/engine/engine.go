@@ -18,7 +18,7 @@ import (
 func ScanAll(goos, home string, system bool, onItem func(rules.Item), cancel <-chan struct{}, excludes []string) []rules.Item {
 	var items []rules.Item
 	covered := map[string]bool{}
-	procs := procSnapshot()
+	running := procSnapshot()
 	ex := scan.NewExcludes(excludes)
 	var skipped []string // catalog paths withheld because of an exclude
 	for _, e := range rules.Catalog(goos, home) {
@@ -49,10 +49,11 @@ func ScanAll(goos, home string, system bool, onItem func(rules.Item), cancel <-c
 			continue
 		}
 		covered[path] = true
-		tier, label := guardedTier(e, procs)
+		tier, label := guardedTier(e, running)
 		it := rules.Item{
 			Path: path, Label: label, Bytes: size,
 			Category: e.Category, Tier: tier, Method: e.Method, Source: rules.CatalogSource,
+			GuardProcess: e.GuardProcess,
 		}
 		items = append(items, it)
 		if onItem != nil {

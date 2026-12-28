@@ -87,6 +87,8 @@ type Item struct {
 	Method   CleanMethod
 	Command  []string
 	Source   Source
+	// GuardProcess, if non-empty, must not be running when the item is cleaned.
+	GuardProcess string
 }
 
 // Selectable reports whether the user may select this item for cleaning.

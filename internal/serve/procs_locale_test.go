@@ -79,6 +79,25 @@ func TestLsofName(t *testing.T) {
 	}
 }
 
+// A folder whose name holds a literal backslash sequence prints with the backslash
+// doubled. It must not be taken for the folder that sequence would stand for.
+func TestParseLsofDoesNotDecodeNames(t *testing.T) {
+	for target, other := range map[string]string{
+		"/r/\xd9/node_modules": `/r/\xd9/node_modules`,
+		`/r/a\b/node_modules`:  `/r/a\\b/node_modules`,
+	} {
+		name, _ := lsofName("darwin", target)
+		printed, _ := lsofName("darwin", other)
+		targets := []lsofTarget{{ID: "a", Path: name}}
+		if got := parseLsof(strings.NewReader(lsofProc(10, 1, "node", lf{"cwd", printed})), targets, 999, 1); len(got) != 0 {
+			t.Errorf("a process in %q was reported for %q: %+v", other, target, got)
+		}
+		if got := parseLsof(strings.NewReader(lsofProc(10, 1, "node", lf{"cwd", name})), targets, 999, 1); len(got) != 1 {
+			t.Errorf("a process in %q was not found", target)
+		}
+	}
+}
+
 func TestLockersFindsAwkwardNames(t *testing.T) {
 	if _, err := exec.LookPath("lsof"); err != nil {
 		t.Skip("lsof not installed")
