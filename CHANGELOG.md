@@ -6,6 +6,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+## [0.10.0] - 2026-12-28
+
 ### Added
 
 - **Toolchains tab.** Version-aware pruning of developer toolchains — nvm Node
@@ -313,7 +315,8 @@ Initial release.
   required) for scripts/CI; `--system` to include system dirs; `--version`.
 - Cross-platform: macOS and Linux. Builds and tests run on both in CI.
 
-[Unreleased]: https://github.com/gor3a/dscan/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/gor3a/dscan/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/gor3a/dscan/releases/tag/v0.10.0
 [0.9.0]: https://github.com/gor3a/dscan/releases/tag/v0.9.0
 [0.8.0]: https://github.com/gor3a/dscan/releases/tag/v0.8.0
 [0.7.0]: https://github.com/gor3a/dscan/releases/tag/v0.7.0

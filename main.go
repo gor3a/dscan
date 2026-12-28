@@ -29,7 +29,7 @@ var (
 	// flagSettings and flagNoSettings choose the excluded folders.
 	flagSettings   = flag.String("settings", "", "`path` to a desktop app settings.json whose excluded folders are never scanned or cleaned (default: the desktop app's own file, if present)")
 	flagNoSettings = flag.Bool("no-settings", false, "ignore the desktop app's settings file and its excluded folders")
-	version        = "0.9.0"
+	version        = "0.10.0"
 )
 
 // isServeMode reports whether dscan was invoked as `dscan serve` (the headless
