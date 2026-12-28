@@ -8,29 +8,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Added
 
-- **Toolchains tab.** Version-aware pruning of developer toolchains — nvm Node
-  versions, Android NDK, Android system-images, JetBrains IDEs, and iOS simulator
-  runtimes. dscan detects every installed version, keeps the newest plus any
-  in-use one (the nvm `default` alias, simulator runtimes that still have
-  devices, the newest per JetBrains product, AVD-referenced system images), and
-  offers the rest as reclaimable — filesystem toolchains move to the Trash, iOS
-  runtimes are removed via `simctl runtime delete`, followed by `simctl delete
-  unavailable`, which deletes every unavailable simulator device and its data.
-  Nothing is pre-selected; you opt in per version.
-- **Projects tab grouping and selection.** Artifacts are grouped by project into
-  expandable cards, with search, Select all / none / stale (visible cards only),
-  and a By project / By kind toggle. The view and sort order are persisted.
-- **Projects delete confirmation.** The Projects tab now asks before deleting,
-  listing the artifacts and their sizes (including selected items a search
-  filter is hiding). It also flags projects with uncommitted git changes and
-  lists the running processes that are using the files; these are warnings only
-  and nothing is stopped. Esc closes dialogs.
-- **Curated cache catalog.** Clean up now lists specific developer caches as
-  SAFE (Homebrew, Yarn, CocoaPods, Swift PM, pip, uv, Playwright browsers, the
-  Go build cache, node-gyp headers, the Cargo git cache, watchOS and tvOS
-  DeviceSupport) and specific application caches as REVIEW, which go to the
-  Trash (Spotify, Slack, Teams, Zoom, Discord, Figma, Obsidian, Notion, Claude,
-  ChatGPT, Chrome). Xcode Archives are listed as REVIEW.
 - **History and regrowth.** dscan now remembers what it cleaned. A History view
   (footer link or the ⋯ menu) shows space freed per month, the most recent
   cleans with their largest items, free space over time, and what has **grown
@@ -61,15 +38,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ### Changed
 
-- Cleaning on the Projects tab no longer stops processes that are using the
-  files; the confirmation lists them instead. Projects commands only act on
-  projects-tab items.
-- Clean up no longer offers all of `~/Library/Caches` (macOS) or `~/.cache`
-  (Linux) as one SAFE item. Only the catalogued caches are offered, so the
-  pre-selected total can be smaller than in 0.9.0.
-- Xcode DerivedData is locked while Xcode is running, checked again at the
-  moment of cleaning.
-- Electron 43 (was 31).
 - Scheduled-scan notifications are specific: they name the biggest items
   ("4.8GB can be freed. Biggest: Gradle caches 2.0GB, npm cache 1.4GB.") or,
   when 100 MiB or more has grown back since you last cleaned, what grew back.
@@ -110,14 +78,60 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 - Everything after `--` is read as an argument, never as a flag.
 - With `--yes`, an `--exclude` path that does not exist stops the run before
   anything is scanned; without `--yes` it is a warning.
+- Documented: removing an iOS simulator runtime is followed by `simctl delete
+  unavailable`, which deletes every unavailable simulator device and its data.
+  This was already the case in 0.10.0.
+
+### Fixed
+
+- A clean could be logged under the wrong tab if you switched tabs before it
+  finished.
+
+## [0.10.0] - 2026-12-28
+
+### Added
+
+- **Toolchains tab.** Version-aware pruning of developer toolchains — nvm Node
+  versions, Android NDK, Android system-images, JetBrains IDEs, and iOS simulator
+  runtimes. dscan detects every installed version, keeps the newest plus any
+  in-use one (the nvm `default` alias, simulator runtimes that still have
+  devices, the newest per JetBrains product, AVD-referenced system images), and
+  offers the rest as reclaimable — filesystem toolchains move to the Trash, iOS
+  runtimes are removed via `simctl runtime delete`. Nothing is pre-selected; you
+  opt in per version.
+- **Projects tab grouping and selection.** Artifacts are grouped by project into
+  expandable cards, with search, Select all / none / stale (visible cards only),
+  and a By project / By kind toggle. The view and sort order are persisted.
+- **Projects delete confirmation.** The Projects tab now asks before deleting,
+  listing the artifacts and their sizes (including selected items a search
+  filter is hiding). It also flags projects with uncommitted git changes and
+  lists the running processes that are using the files; these are warnings only
+  and nothing is stopped. Esc closes dialogs.
+- **Curated cache catalog.** Clean up now lists specific developer caches as
+  SAFE (Homebrew, Yarn, CocoaPods, Swift PM, pip, uv, Playwright browsers, the
+  Go build cache, node-gyp headers, the Cargo git cache, watchOS and tvOS
+  DeviceSupport) and specific application caches as REVIEW, which go to the
+  Trash (Spotify, Slack, Teams, Zoom, Discord, Figma, Obsidian, Notion, Claude,
+  ChatGPT, Chrome). Xcode Archives are listed as REVIEW.
+
+### Changed
+
+- Cleaning on the Projects tab no longer stops processes that are using the
+  files; the confirmation lists them instead. Projects commands only act on
+  projects-tab items.
+- Clean up no longer offers all of `~/Library/Caches` (macOS) or `~/.cache`
+  (Linux) as one SAFE item. Only the catalogued caches are offered, so the
+  pre-selected total can be smaller than in 0.9.0.
+- Xcode DerivedData is locked while Xcode is running, checked again at the
+  moment of cleaning.
+- Electron 43 (was 31).
 
 ### Fixed
 
 - Excluded folders could still be cleaned when reached by another name: through
   a symlink (for example an excluded drive that `~/.cargo` points to) or, on
-  case-insensitive disks such as the macOS default, with different letter case.
-  dscan now recognises the folder itself, in the terminal (`--yes` included), in
-  scheduled scans and auto-clean, and in the app. The app checks your
+  macOS, with different letter case. dscan now recognises the folder itself, in
+  the terminal, in scheduled auto-clean and in the app. The app checks your
   current excluded folders again before it cleans, trashes or uninstalls, no
   longer offers excluded toolchains or leftovers, and keeps rows it did not
   delete on screen with the reason. Tool actions such as `brew cleanup -s` are
@@ -143,8 +157,6 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   of a cache) now protects it: the item can no longer be cleaned. Before, the
   item stayed listed and cleaning it removed the excluded folder too. A large
   folder that contains an excluded folder stays listed, marked as protected.
-- A clean could be logged under the wrong tab if you switched tabs before it
-  finished.
 - Scheduled scans now skip your excluded folders. Before, the background scan
   ignored them, and the opt-in auto-clean could delete caches inside an
   excluded folder.
@@ -384,7 +396,8 @@ Initial release.
   required) for scripts/CI; `--system` to include system dirs; `--version`.
 - Cross-platform: macOS and Linux. Builds and tests run on both in CI.
 
-[Unreleased]: https://github.com/gor3a/dscan/compare/v0.9.0...HEAD
+[Unreleased]: https://github.com/gor3a/dscan/compare/v0.10.0...HEAD
+[0.10.0]: https://github.com/gor3a/dscan/releases/tag/v0.10.0
 [0.9.0]: https://github.com/gor3a/dscan/releases/tag/v0.9.0
 [0.8.0]: https://github.com/gor3a/dscan/releases/tag/v0.8.0
 [0.7.0]: https://github.com/gor3a/dscan/releases/tag/v0.7.0

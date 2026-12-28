@@ -25,7 +25,7 @@ import (
 // version is rewritten by scripts/release_lib.sh (set_go_version), which needs
 // this tab-indented `version = "x.y.z"` line inside a var block.
 var (
-	version = "0.9.0"
+	version = "0.10.0"
 )
 
 // isServeMode reports whether dscan was invoked as `dscan serve` (the headless
