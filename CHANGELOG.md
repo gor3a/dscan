@@ -6,6 +6,87 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **History and regrowth.** dscan now remembers what it cleaned. A History view
+  (footer link or the ⋯ menu) shows space freed per month, the most recent
+  cleans with their largest items, free space over time, and what has **grown
+  back** since you cleaned it; Clean up shows a one-line notice once 100 MiB or
+  more of the caches you deleted is back. Cleans from the app, the terminal
+  (`dscan`, `dscan --yes`) and the scheduled scan are all recorded, and
+  `dscan history` prints the total, what grew back and recent cleans. The log is
+  local only (`cleans.jsonl` / `scans.jsonl` in dscan's config directory); clear
+  it from the view or with `dscan history --clear`, or set `DSCAN_NO_HISTORY=1`
+  in dscan's environment to record nothing (an existing log is kept).
+- **`dscan projects` and `dscan toolchains` in the terminal.** Each opens a
+  checklist in a terminal (nothing pre-selected, kept toolchain versions locked)
+  and prints a plain listing when piped. `dscan projects` takes a folder
+  (default: the current directory), `--kind` and `--older-than`; `dscan
+  toolchains` takes `--toolchain`. The projects confirm screen warns about
+  uncommitted git changes and running programs that are using the files.
+  `dscan projects FOLDER --yes` deletes build artifacts permanently; preview it
+  with `--dry-run --yes`.
+- **`--json`.** `dscan`, `dscan projects` and `dscan toolchains` print one JSON
+  document with the scanned items, their tiers and sizes; with `--yes` it also
+  reports what was cleaned and what was skipped and why. A `warnings` list says
+  when excluded folders may not be honoured (unreadable settings, or an
+  `--exclude` path that does not exist). `dscan history --json`
+  does the same for the history.
+- **`--exclude` on the command line** (repeatable), on top of the folders
+  excluded in the desktop app. Both apply to every scan command. Under `sudo`,
+  the folders saved by the user who ran it are honoured too.
+
+### Changed
+
+- Scheduled-scan notifications are specific: they name the biggest items
+  ("4.8GB can be freed. Biggest: Gradle caches 2.0GB, npm cache 1.4GB.") or,
+  when 100 MiB or more has grown back since you last cleaned, what grew back.
+  After an auto-clean they name what was freed. They also tell you when an
+  auto-clean was skipped because your settings could not be read.
+- The reclaimed total in About now comes from the engine's history and includes
+  terminal and scheduled cleans. The previous total is carried over on first
+  launch.
+- `--yes` means the same on the new commands: SAFE items only. `dscan toolchains
+  --yes` therefore cleans nothing. `dscan projects --yes` needs a named folder,
+  refuses a folder that is or contains a home folder, or is build output or a
+  dependency cache, and skips artifacts that are in use, hold git-tracked files
+  or a repository, sit under a dot folder or `Library` directly in a home folder,
+  in an app bundle or a dependency tree, have a control character in their path
+  or no project file, or (with `--older-than`) belong to a recently changed
+  project. These can still be cleaned from the checklist, which applies only your
+  excluded folders and deletes permanently. If `lsof` is missing, fails or times
+  out, artifacts in use may not be detected and are cleaned.
+- `dscan` now exits with status 1 when a clean action fails, including when a
+  delete leaves something behind: a partly removed item is reported as `partly
+  removed, <size> left` (what did go counts as freed), and one nothing could be
+  removed from as `still there after the delete (permission denied, in use or
+  recreated)`, as is one whose leftovers cannot be read. Leftovers of 0 bytes,
+  such as an emptied `~/Library/Logs` on macOS that cannot itself be removed,
+  count as cleaned.
+- `dscan` now refuses an argument it does not understand, such as a folder after
+  `--yes`, with status 2. Before, it was ignored.
+- Without a terminal, `dscan` prints a listing instead of trying to open the
+  checklist.
+- The terminal checklist scrolls when the list is taller than the window,
+  shortens long names in the middle, and does not accept a clean when the window
+  is too small to show what will be deleted.
+- A flag that takes a value, such as `--settings`, no longer accepts a following
+  argument that starts with `-`; write `--settings=-name`.
+- The scan commands accept `--settings` only once, and not together with
+  `--no-settings`. The scheduled job (`dscan notify`) given both does not scan or
+  clean; it reports the auto-clean as skipped and still exits with status 0.
+- Everything after `--` is read as an argument, never as a flag.
+- With `--yes`, an `--exclude` path that does not exist stops the run before
+  anything is scanned; without `--yes` it is a warning.
+- Documented: removing an iOS simulator runtime is followed by `simctl delete
+  unavailable`, which deletes every unavailable simulator device and its data.
+  This was already the case in 0.10.0.
+
+### Fixed
+
+- A clean could be logged under the wrong tab if you switched tabs before it
+  finished.
+
 ## [0.10.0] - 2026-12-28
 
 ### Added

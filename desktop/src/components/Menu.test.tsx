@@ -14,6 +14,7 @@ describe('Menu', () => {
       <Menu
         onAbout={onAbout}
         onSettings={onSettings}
+        onHistory={vi.fn()}
         onUninstall={onUninstall}
         onContact={onContact}
         onSupport={onSupport}

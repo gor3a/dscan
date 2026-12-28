@@ -287,6 +287,9 @@ ipcMain.handle('dscan:uninstall', async () => {
     return { ok: false, reason: 'managed' as const } // e.g. .deb — needs the package manager
   }
 
+  // A scan finishing after this would write its history and recreate userData.
+  sidecar?.stop()
+  sidecar = null // later requests are dropped, not written to a dead process
   for (const p of paths) if (existsSync(p)) await shell.trashItem(p).catch(() => {})
   if (existsSync(appPath)) await shell.trashItem(appPath).catch(() => {})
   setTimeout(() => app.quit(), 200)
@@ -297,8 +300,6 @@ const store = new Store(app.getPath('userData'))
 const settingsPath = () => join(app.getPath('userData'), 'settings.json')
 ipcMain.handle('dscan:getSettings', () => store.getSettings())
 ipcMain.handle('dscan:setSettings', (_e, partial) => store.setSettings(partial))
-ipcMain.handle('dscan:getHistory', () => store.getHistory())
-ipcMain.handle('dscan:addHistory', (_e, entry) => store.addHistory(entry))
 ipcMain.handle(
   'dscan:setSchedule',
   (_e, opts: { cadence: Cadence; autoClean: boolean }) =>

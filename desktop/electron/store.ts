@@ -11,13 +11,6 @@ export interface Settings {
   projectsView?: 'project' | 'kind'
   projectsSort?: 'size' | 'oldest' | 'name'
 }
-export interface HistoryEntry {
-  at: number
-  freed: number
-  trashed: number
-  items: number
-  tab: 'cleanup' | 'projects'
-}
 
 const DEFAULT_SETTINGS: Settings = {
   staleDays: 30,
@@ -90,20 +83,6 @@ export class Store {
     if (partial.excludes !== undefined) next.excludes = cleanExcludes(partial.excludes)
     this.write('settings.json', next)
     return next
-  }
-
-  getHistory(): HistoryEntry[] {
-    const p = join(this.base, 'history.json')
-    if (!existsSync(p)) return []
-    try {
-      return JSON.parse(readFileSync(p, 'utf8')) as HistoryEntry[]
-    } catch {
-      return []
-    }
-  }
-
-  addHistory(entry: HistoryEntry): void {
-    this.write('history.json', [...this.getHistory(), entry])
   }
 
   private write(file: string, obj: unknown): void {

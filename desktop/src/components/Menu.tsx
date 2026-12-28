@@ -1,5 +1,5 @@
 import { type ReactNode } from 'react'
-import { Mail, Coffee, Settings, Info, Trash2, RefreshCw } from 'lucide-react'
+import { Mail, Coffee, Settings, Info, Trash2, RefreshCw, History as HistoryIcon } from 'lucide-react'
 
 export function Menu({
   onContact,
@@ -7,6 +7,7 @@ export function Menu({
   onCheckUpdates,
   onAbout,
   onSettings,
+  onHistory,
   onUninstall,
 }: {
   onContact: () => void
@@ -14,6 +15,7 @@ export function Menu({
   onCheckUpdates: () => void
   onAbout: () => void
   onSettings: () => void
+  onHistory: () => void
   onUninstall: () => void
 }) {
   const item = (icon: ReactNode, label: string, onClick: () => void, danger = false) => (
@@ -33,6 +35,7 @@ export function Menu({
       {item(<Mail {...ic} />, 'Contact us', onContact)}
       {item(<Coffee {...ic} />, 'Support', onSupport)}
       {item(<Settings {...ic} />, 'Settings', onSettings)}
+      {item(<HistoryIcon {...ic} />, 'History', onHistory)}
       {item(<RefreshCw {...ic} />, 'Check for updates', onCheckUpdates)}
       {item(<Info {...ic} />, 'About', onAbout)}
       <div className="border-t border-line" />

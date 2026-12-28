@@ -7,6 +7,7 @@ import (
 
 	"github.com/gor3a/disk-scan/internal/apps"
 	"github.com/gor3a/disk-scan/internal/engine"
+	"github.com/gor3a/disk-scan/internal/history"
 	"github.com/gor3a/disk-scan/internal/rules"
 )
 
@@ -29,7 +30,7 @@ type ItemDTO struct {
 
 // Request is a command from the GUI (main → sidecar stdin).
 type Request struct {
-	Cmd      string   `json:"cmd"`      // scan|map|clean|trash|cancel
+	Cmd      string   `json:"cmd"`      // scan|map|clean|cleanPlan|trash|cancel|apps|appLeftovers|uninstall|history|historyClear
 	Tab      string   `json:"tab"`      // cleanup|projects|map|apps: which tab the command targets
 	Kind     string   `json:"kind"`     // scan: "caches" (default) | "projects"
 	Root     string   `json:"root"`     // scan/map: folder to search
@@ -45,32 +46,33 @@ type Request struct {
 // Event is an outbound message (sidecar → main stdout). Only the fields
 // relevant to the event are populated; the rest are omitted.
 type Event struct {
-	Event       string        `json:"event"`
-	Tab         string        `json:"tab,omitempty"` // routes the event to a GUI tab slice (empty = not tab-scoped)
-	Disk        *diskInfo     `json:"disk,omitempty"`
-	Item        *ItemDTO      `json:"item,omitempty"`
-	Scanned     int           `json:"scanned,omitempty"`
-	Phase       string        `json:"phase,omitempty"`
-	Bytes       int64         `json:"bytes,omitempty"`
-	Path        string        `json:"path,omitempty"`
-	Reclaimable int64         `json:"reclaimable,omitempty"`
-	Freed       int64         `json:"freed,omitempty"`
-	Trashed     int64         `json:"trashed,omitempty"`
-	Errors      []string      `json:"errors,omitempty"`
-	Failed      []string      `json:"failed,omitempty"` // cleanResult: ids not removed
-	Message     string        `json:"message,omitempty"`
-	Node        *engine.Node  `json:"node,omitempty"` // tree: disk-map root
-	App         *AppDTO       `json:"app,omitempty"`
-	Host        *hostInfo     `json:"host,omitempty"`
-	Leftovers   []leftoverDTO `json:"leftovers,omitempty"`
-	PlanID      string        `json:"planId,omitempty"`      // cleanPlan/cleanPlanDone: echoes Request.PlanID
-	Stage       string        `json:"stage,omitempty"`       // cleanPlan: "items" | "git" | "procs"
-	PlanItems   []planItem    `json:"planItems,omitempty"`   // cleanPlan items stage
-	Missing     int           `json:"missing,omitempty"`     // cleanPlan items stage: ids not previewed
-	Git         []gitState    `json:"git,omitempty"`         // cleanPlan git stage
-	Procs       []procInfo    `json:"procs,omitempty"`       // cleanPlan procs stage
-	Unavailable bool          `json:"unavailable,omitempty"` // cleanPlan procs stage: lsof could not run
-	TimedOut    bool          `json:"timedOut,omitempty"`    // cleanPlan procs stage: the budget expired
+	Event       string           `json:"event"`
+	Tab         string           `json:"tab,omitempty"` // routes the event to a GUI tab slice (empty = not tab-scoped)
+	Disk        *diskInfo        `json:"disk,omitempty"`
+	Item        *ItemDTO         `json:"item,omitempty"`
+	Scanned     int              `json:"scanned,omitempty"`
+	Phase       string           `json:"phase,omitempty"`
+	Bytes       int64            `json:"bytes,omitempty"`
+	Path        string           `json:"path,omitempty"`
+	Reclaimable int64            `json:"reclaimable,omitempty"`
+	Freed       int64            `json:"freed,omitempty"`
+	Trashed     int64            `json:"trashed,omitempty"`
+	Errors      []string         `json:"errors,omitempty"`
+	Failed      []string         `json:"failed,omitempty"` // cleanResult: ids not removed
+	Message     string           `json:"message,omitempty"`
+	Node        *engine.Node     `json:"node,omitempty"` // tree: disk-map root
+	App         *AppDTO          `json:"app,omitempty"`
+	Host        *hostInfo        `json:"host,omitempty"`
+	Leftovers   []leftoverDTO    `json:"leftovers,omitempty"`
+	PlanID      string           `json:"planId,omitempty"`      // cleanPlan/cleanPlanDone: echoes Request.PlanID
+	Stage       string           `json:"stage,omitempty"`       // cleanPlan: "items" | "git" | "procs"
+	PlanItems   []planItem       `json:"planItems,omitempty"`   // cleanPlan items stage
+	Missing     int              `json:"missing,omitempty"`     // cleanPlan items stage: ids not previewed
+	Git         []gitState       `json:"git,omitempty"`         // cleanPlan git stage
+	Procs       []procInfo       `json:"procs,omitempty"`       // cleanPlan procs stage
+	Unavailable bool             `json:"unavailable,omitempty"` // cleanPlan procs stage: lsof could not run
+	TimedOut    bool             `json:"timedOut,omitempty"`    // cleanPlan procs stage: the budget expired
+	History     *history.Summary `json:"history,omitempty"`     // history: totals, recent cleans, regrowth
 }
 
 // planItem is one artifact in a cleanPlan preview.

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
-import { reduce, initialState, activeTab, type Tab, type Settings, type CleanResult } from './state'
+import { reduce, initialState, activeTab, type Tab, type Settings } from './state'
 import { toggle, toggleGroup, selectedTotal, defaultSelection } from './lib/selection'
 import { staleSelection, hiddenSelectedIds } from './lib/projects'
 import { cleanableIds, pruneSelection } from './lib/projectSelection'
@@ -18,6 +18,9 @@ import { ProjectsView } from './components/ProjectsView'
 import { ToolchainsView } from './components/ToolchainsView'
 import { MapView } from './components/MapView'
 import { AppsView } from './components/AppsView'
+import { HistoryView } from './components/HistoryView'
+import { RegrowthBanner } from './components/RegrowthBanner'
+import { visibleRegrowth } from './lib/history'
 import { ScheduleView } from './components/schedule/ScheduleView'
 import { UpdateBanner } from './components/UpdateBanner'
 import { Modal } from './components/Modal'
@@ -46,10 +49,6 @@ declare global {
       uninstall: () => Promise<{ ok: boolean; reason?: 'dev' | 'managed' }>
       getSettings: () => Promise<Settings>
       setSettings: (p: Partial<Settings>) => Promise<Settings>
-      getHistory: () => Promise<
-        Array<{ at: number; freed: number; trashed: number; items: number; tab: string }>
-      >
-      addHistory: (e: { at: number; freed: number; trashed: number; items: number; tab: string }) => void
       setSchedule: (opts: {
         cadence: 'off' | 'daily' | 'weekly'
         autoClean: boolean
@@ -91,28 +90,27 @@ export default function App() {
   const startedProjects = useRef(false)
   const startedMap = useRef(false)
   const startedToolchains = useRef(false)
-  const pendingCount = useRef(0)
   const planSeq = useRef(0)
-  const lastResult = useRef<CleanResult | undefined>(undefined)
   // Auto-selection follows incoming items until the user manually toggles.
-  const touched = useRef<Record<Tab, boolean>>({ cleanup: false, projects: false, toolchains: false, map: false, apps: false, schedule: false })
+  const touched = useRef<Record<Tab, boolean>>({ cleanup: false, projects: false, toolchains: false, map: false, apps: false, schedule: false, history: false })
   // Clean up rows the user had unticked, kept across a rescan they did not ask
   // for, so the default selection cannot tick them again.
   const unticked = useRef(new Set<string>())
   const [settingsError, setSettingsError] = useState('')
+  // Apart from settingsError: a refused exclude must not hide a failed save.
+  const [excludeRefused, setExcludeRefused] = useState(false)
   const [trashTarget, setTrashTarget] = useState<TreeNode | null>(null)
 
   const [menuOpen, setMenuOpen] = useState(false)
   const [version, setVersion] = useState('')
   const [platform, setPlatform] = useState('')
   const [update, setUpdate] = useState<UpdateStatus>({ state: 'none' })
-  const [stats, setStats] = useState({ total: 0, cleans: 0 })
   const [projectsFilter, setProjectsFilter] = useState('')
   const [settingsLoaded, setSettingsLoaded] = useState(false)
 
   useEffect(() => window.dscan.onEvent((e) => dispatch({ type: 'event', event: e })), [])
 
-  // Load persisted version/settings/history once.
+  // Load persisted version/settings once and ask for the history summary.
   useEffect(() => {
     window.dscan.appInfo().then((i) => {
       setVersion(i.version)
@@ -128,9 +126,9 @@ export default function App() {
       // would write defaults and the schedule effect would remove the saved job.
       (e) => setSettingsError(settingsFailure('Could not load your settings, so nothing was scanned.', e)),
     )
-    window.dscan
-      .getHistory()
-      .then((h) => setStats({ total: h.reduce((n, e) => n + e.freed + e.trashed, 0), cleans: h.length }))
+    // History lives in the engine; it answers with a `history` event and pushes
+    // a fresh one after every clean and scan.
+    window.dscan.send({ cmd: 'history' })
   }, [])
 
   // Apply the theme: toggle `dark` on <html> from the setting + OS preference.
@@ -169,6 +167,12 @@ export default function App() {
   }, [settingsLoaded, s.settings.schedule, s.settings.scheduleAutoClean])
 
   const excludes = useMemo(() => s.settings.excludes ?? [], [s.settings.excludes])
+  // Until the excludes are known, regrowth could name an excluded folder.
+  const history = useMemo(
+    () => (settingsLoaded ? s.history : { ...s.history, regrowth: { bytes: 0 } }),
+    [s.history, settingsLoaded],
+  )
+  const cleanupRegrowth = useMemo(() => visibleRegrowth(history, excludes, 'cleanup'), [history, excludes])
 
   // Nothing is saved or scanned until the settings are in: the excludes are not
   // known yet, or never will be if they could not be loaded.
@@ -186,14 +190,14 @@ export default function App() {
     window.dscan.send({ cmd: 'scan', kind: 'caches', excludes })
   }
   const scanProjects = (root: string) => {
-    if (!settingsLoaded) return
+    if (!settingsLoaded) return // the excludes are not known yet
     touched.current.projects = false
     projectsRoot.current = root
     dispatch({ type: 'startScan', tab: 'projects' })
     window.dscan.send({ cmd: 'scan', kind: 'projects', root: root === '~' ? '' : root, excludes })
   }
   const scanMap = (root: string, ex = excludes) => {
-    if (!settingsLoaded) return
+    if (!settingsLoaded) return // the excludes are not known yet
     mapRoot.current = root
     dispatch({ type: 'startScan', tab: 'map' })
     window.dscan.send({ cmd: 'map', root: root === '~' ? '' : root, excludes: ex })
@@ -218,12 +222,14 @@ export default function App() {
   }
 
   const showApps = platform === 'darwin' && s.apps.hostAppleSilicon
+  // Views with nothing to scan, select or clean: no rescan button, hero or scan line.
+  const passive = s.tab === 'schedule' || s.tab === 'history'
   const currentScanning =
     s.tab === 'map'
       ? s.map.scanning
       : s.tab === 'apps'
         ? s.apps.scanning
-        : s.tab === 'schedule'
+        : passive
           ? false
           : activeTab(s).scanning
   const reloadCurrent = () => {
@@ -315,6 +321,7 @@ export default function App() {
     if (prevExcludes.current === excludes) return
     const removed = prevExcludes.current.some((e) => !excludes.includes(e))
     prevExcludes.current = excludes
+    setExcludeRefused(false)
     if (s.cleanPlan) dispatch({ type: 'closePlan' })
     // Cached rows were scanned around the old excludes: without a rescan an
     // unprotected folder stays locked and hidden ones stay missing.
@@ -370,7 +377,7 @@ export default function App() {
   // Re-derive the default selection as items stream in / the threshold changes,
   // until the user manually toggles this tab.
   useEffect(() => {
-    if (s.tab === 'map' || s.tab === 'apps' || s.tab === 'schedule' || touched.current[s.tab] || items.length === 0)
+    if (s.tab === 'map' || s.tab === 'apps' || passive || touched.current[s.tab] || items.length === 0)
       return
     if (s.tab === 'projects') {
       setSelection(staleSelection(items, nowSecs(), s.settings.staleDays))
@@ -381,22 +388,6 @@ export default function App() {
     setSelection(next)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.tab, items.length, s.settings.staleDays])
-
-  // Log each clean to history + update the running stats.
-  useEffect(() => {
-    if (!s.result || s.result === lastResult.current) return
-    lastResult.current = s.result
-    const entry = {
-      at: nowSecs(),
-      freed: s.result.freed,
-      trashed: s.result.trashed,
-      items: pendingCount.current,
-      tab: s.tab,
-    }
-    window.dscan.addHistory(entry)
-    setStats((p) => ({ total: p.total + entry.freed + entry.trashed, cleans: p.cleans + 1 }))
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.result])
 
   // After a trash on the Map tab, re-map the current root.
   useEffect(() => {
@@ -409,7 +400,6 @@ export default function App() {
   const doClean = () => {
     // Only rows still visible: an exclude may have hidden a selected row.
     const ids = cleanableIds(t.selection, items)
-    pendingCount.current = ids.length
     dispatch({ type: 'startClean', ids })
     window.dscan.send({ cmd: 'clean', ids, tab: s.tab as EventTab, excludes })
   }
@@ -423,7 +413,6 @@ export default function App() {
   // live selection.
   const confirmProjectsClean = (ids: string[]) => {
     dispatch({ type: 'closePlan' })
-    pendingCount.current = ids.length
     dispatch({ type: 'startClean', ids })
     window.dscan.send({ cmd: 'clean', ids, tab: 'projects', excludes })
   }
@@ -438,12 +427,13 @@ export default function App() {
   const onExclude = (item: ItemDTO) => {
     const target = excludeTargetFor(item)
     // A row directly under the disk root has the root as its folder.
-    if (!canExclude(target)) return setSettingsError(ROOT_EXCLUDE_REFUSED)
+    if (!canExclude(target)) return setExcludeRefused(true)
     const next = [...excludes, target]
     dispatch({ type: 'setSettings', settings: { ...s.settings, excludes: next } })
     saveSettings({ excludes: next })
   }
   const onMapExclude = (path: string) => {
+    if (!canExclude(path)) return setExcludeRefused(true)
     const next = [...excludes, path]
     dispatch({ type: 'setSettings', settings: { ...s.settings, excludes: next } })
     saveSettings({ excludes: next })
@@ -458,13 +448,12 @@ export default function App() {
     }
   }
   const confirmTrash = () => {
-    if (trashTarget) window.dscan.send({ cmd: 'trash', path: trashTarget.path, tab: s.tab as EventTab, excludes })
+    if (trashTarget) window.dscan.send({ cmd: 'trash', path: trashTarget.path, tab: 'map', excludes })
     setTrashTarget(null)
   }
 
   const onRequestLeftovers = (path: string) => window.dscan.send({ cmd: 'appLeftovers', path, excludes })
   const onUninstallApp = (paths: string[]) => {
-    pendingCount.current = 1
     dispatch({ type: 'startClean', ids: [paths[0]] }) // the app bundle's id is its path
     window.dscan.send({ cmd: 'uninstall', paths, tab: 'apps', excludes })
   }
@@ -492,6 +481,10 @@ export default function App() {
             setMenuOpen(false)
             openSettings()
           }}
+          onHistory={() => {
+            setMenuOpen(false)
+            dispatch({ type: 'setTab', tab: 'history' })
+          }}
           onAbout={() => {
             setMenuOpen(false)
             dispatch({ type: 'openModal', modal: 'about' })
@@ -506,13 +499,13 @@ export default function App() {
       <div className="flex items-end justify-between pr-5">
         <Tabs tab={s.tab} onTab={(tab: Tab) => dispatch({ type: 'setTab', tab })} showApps={showApps} />
         <div className="pb-1">
-          {s.tab !== 'schedule' && (
+          {!passive && (
             <RescanButton scanning={currentScanning} onReload={reloadCurrent} onStop={stopCurrent} />
           )}
         </div>
       </div>
 
-      {s.tab !== 'map' && s.tab !== 'apps' && s.tab !== 'schedule' && (
+      {s.tab !== 'map' && s.tab !== 'apps' && !passive && (
         <HeroBar
           reclaimable={selectedTotal(items, t.selection)}
           disk={t.disk}
@@ -520,9 +513,16 @@ export default function App() {
           busy={!settingsLoaded || s.pendingCleanIds.length > 0 || s.cleanPlan !== null}
         />
       )}
+      {s.tab === 'cleanup' && (
+        <RegrowthBanner
+          bytes={cleanupRegrowth.bytes}
+          labels={cleanupRegrowth.items.map((i) => i.label)}
+          onDetails={() => dispatch({ type: 'setTab', tab: 'history' })}
+        />
+      )}
       <ScanLine
         scanning={
-          s.tab === 'map' ? s.map.scanning : s.tab === 'apps' || s.tab === 'schedule' ? false : t.scanning
+          s.tab === 'map' ? s.map.scanning : s.tab === 'apps' || passive ? false : t.scanning
         }
         phase={s.tab === 'map' ? 'map' : t.phase}
         scanned={s.tab === 'map' ? s.map.scanned : t.scanned}
@@ -589,6 +589,13 @@ export default function App() {
         />
       ) : s.tab === 'toolchains' ? (
         <ToolchainsView items={items} selection={t.selection} onToggle={onToggle} />
+      ) : s.tab === 'history' ? (
+        <HistoryView
+          history={history}
+          excludes={excludes}
+          onReveal={(p) => window.dscan.reveal(p)}
+          onClear={() => window.dscan.send({ cmd: 'historyClear' })}
+        />
       ) : (
         <ScheduleView />
       )}
@@ -596,6 +603,11 @@ export default function App() {
       {settingsError && (
         <div role="alert" className="break-words border-t border-line bg-surface px-5 py-2 text-[12.5px] text-review">
           {settingsError}
+        </div>
+      )}
+      {excludeRefused && (
+        <div role="alert" className="break-words border-t border-line bg-surface px-5 py-2 text-[12.5px] text-review">
+          {ROOT_EXCLUDE_REFUSED}
         </div>
       )}
 
@@ -621,13 +633,21 @@ export default function App() {
 
       <footer className="flex items-center border-t border-line bg-surface px-5 py-1.5 text-[11.5px] text-ink-soft">
         <span className="font-display text-[13px] text-ink">dscan</span>
+        <button
+          onClick={() => dispatch({ type: 'setTab', tab: 'history' })}
+          className="ml-auto hover:text-ink"
+        >
+          {s.history.cleans > 0
+            ? `${humanBytes(s.history.freed + s.history.trashed)} freed all time · History`
+            : 'History'}
+        </button>
       </footer>
 
       {s.modal === 'about' && (
         <AboutModal
           version={version}
-          reclaimedAllTime={stats.total}
-          cleans={stats.cleans}
+          reclaimedAllTime={s.history.freed + s.history.trashed}
+          cleans={s.history.cleans}
           onClose={closeModal}
           onContact={() => window.dscan.openExternal(CONTACT)}
           onSupport={() => window.dscan.openExternal(KOFI)}

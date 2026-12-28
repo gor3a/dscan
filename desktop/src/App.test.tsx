@@ -45,8 +45,6 @@ beforeEach(() => {
     appInfo: () => Promise.resolve({ version: '0', platform: 'linux', isPackaged: false }),
     getSettings: () => Promise.resolve({ staleDays: 30 }),
     setSettings: vi.fn(() => Promise.resolve({ staleDays: 30 })),
-    getHistory: () => Promise.resolve([]),
-    addHistory: vi.fn(),
     setSchedule: () => Promise.resolve({ ok: true }),
     update: { onStatus: () => () => {} },
     reveal: vi.fn(),
@@ -588,6 +586,239 @@ describe('App scans and excludes', () => {
   })
 })
 
+describe('App history', () => {
+  it('asks the engine for history on mount and shows its totals in About', async () => {
+    render(<App />)
+    await act(async () => {})
+    expect(send.mock.calls.filter((c) => c[0].cmd === 'history')).toHaveLength(1)
+
+    act(() =>
+      emit({
+        event: 'history',
+        history: { freed: 3 * 1024 ** 3, trashed: 1024 ** 3, cleans: 2, months: [], regrowth: { bytes: 0 } },
+      }),
+    )
+    fireEvent.click(screen.getByLabelText('Menu'))
+    fireEvent.click(screen.getByText('About'))
+    expect(screen.getByText('4.0 GB')).toBeInTheDocument()
+    expect(screen.getByText(/across 2 cleans/)).toBeInTheDocument()
+  })
+
+  it('opens History from the footer and from the menu, and a tab leaves it', async () => {
+    render(<App />)
+    await act(async () => {})
+    expect(screen.getByRole('button', { name: 'History' })).toBeInTheDocument() // no cleans yet: plain link
+    act(() =>
+      emit({
+        event: 'history',
+        history: {
+          freed: 3 * 1024 ** 3,
+          trashed: 0,
+          cleans: 1,
+          months: [],
+          recent: [{ at: NOW, source: 'scheduled', tab: 'cleanup', freed: 3 * 1024 ** 3, trashed: 0, count: 14 }],
+          regrowth: { bytes: 0 },
+        },
+      }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: '3.0 GB freed all time · History' }))
+    expect(screen.getByRole('region', { name: 'History' })).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /Free up/ })).not.toBeInTheDocument() // no hero bar here
+
+    fireEvent.click(screen.getByRole('button', { name: 'Projects' }))
+    expect(screen.queryByRole('region', { name: 'History' })).not.toBeInTheDocument()
+
+    fireEvent.click(screen.getByLabelText('Menu'))
+    fireEvent.click(screen.getByText('History'))
+    expect(screen.getByRole('region', { name: 'History' })).toBeInTheDocument()
+
+    send.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear history…' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Clear history' }))
+    expect(send).toHaveBeenCalledTimes(1)
+    expect(send.mock.calls[0][0]).toEqual({ cmd: 'historyClear' })
+  })
+
+  const openHistory = () => fireEvent.click(screen.getByRole('button', { name: 'History' }))
+
+  it('owns no scan: Escape and Cmd+R send nothing and the Clean up scan keeps running', async () => {
+    render(<App />)
+    await act(async () => {}) // the mount scan of Clean up is in flight
+    openHistory()
+    expect(screen.queryByRole('button', { name: /Stop/ })).not.toBeInTheDocument() // button and scan line
+    expect(screen.queryByRole('button', { name: /Reload/ })).not.toBeInTheDocument()
+    expect(screen.queryByText(/Scanning/)).not.toBeInTheDocument()
+
+    send.mockClear()
+    fireEvent.keyDown(window, { key: 'Escape' })
+    fireEvent.keyDown(window, { key: 'r', metaKey: true })
+    expect(send).not.toHaveBeenCalled()
+
+    fireEvent.keyDown(window, { key: '1', metaKey: true })
+    expect(screen.queryByRole('region', { name: 'History' })).not.toBeInTheDocument()
+    expect(screen.getAllByRole('button', { name: /Stop/ })).not.toHaveLength(0)
+  })
+
+  it('keeps the Clean up selection across a visit', async () => {
+    render(<App />)
+    await act(async () => {})
+    const row = (path: string): ItemDTO => ({
+      ...art(path, 1000),
+      id: path,
+      path,
+      label: path,
+      category: 'Caches',
+      source: 'catalog',
+      kind: undefined,
+      project: undefined,
+    })
+    act(() => {
+      emit({ event: 'item', tab: 'cleanup', item: row('/h/.npm') })
+      emit({ event: 'item', tab: 'cleanup', item: row('/h/.pip') })
+    })
+    fireEvent.click(screen.getByText('/h/.npm'))
+    openHistory()
+    fireEvent.click(screen.getByRole('button', { name: 'Clean up' }))
+    send.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: /Free up/ }))
+    expect(send.mock.calls[0][0].ids).toEqual(['/h/.pip'])
+  })
+
+  it('cancelling Clear history sends nothing, and excluded regrowth stays hidden', async () => {
+    window.dscan.getSettings = () =>
+      Promise.resolve({ staleDays: 30, excludes: ['/skip'] }) as ReturnType<typeof window.dscan.getSettings>
+    render(<App />)
+    await act(async () => {})
+    act(() =>
+      emit({
+        event: 'history',
+        history: {
+          freed: 1,
+          trashed: 0,
+          cleans: 1,
+          months: [],
+          regrowth: {
+            bytes: 2,
+            items: [
+              { path: '/h/.npm', label: 'npm cache', kind: 'cleanup', cleanedAt: NOW, cleanedBytes: 1, bytes: 1 },
+              { path: '/skip/a', label: 'skipped row', kind: 'cleanup', cleanedAt: NOW, cleanedBytes: 1, bytes: 1 },
+            ],
+          },
+        },
+      }),
+    )
+    fireEvent.click(screen.getByRole('button', { name: /freed all time/ }))
+    expect(screen.getByText('npm cache')).toBeInTheDocument()
+    expect(screen.queryByText('skipped row')).not.toBeInTheDocument()
+
+    send.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Clear history…' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('shows the regrowth banner on Clean up only, and Details opens History', async () => {
+    render(<App />)
+    await act(async () => {})
+    const regrown = (kind: 'cleanup' | 'projects') => ({
+      freed: 1,
+      trashed: 0,
+      cleans: 1,
+      months: [],
+      regrowth: {
+        bytes: 2 * 1024 ** 3,
+        asOf: NOW,
+        items: [{ path: '/h/.npm', label: 'npm cache', kind, cleanedAt: NOW - 86400, cleanedBytes: 3 * 1024 ** 3, bytes: 2 * 1024 ** 3 }],
+      },
+    })
+    act(() => emit({ event: 'history', history: regrown('projects') }))
+    expect(screen.queryByText(/has grown back/)).not.toBeInTheDocument() // projects regrowth is not a Clean up matter
+
+    act(() => emit({ event: 'history', history: regrown('cleanup') }))
+    expect(screen.getByText('2.0 GB has grown back since you cleaned — npm cache')).toBeInTheDocument()
+
+    send.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Details' }))
+    expect(screen.getByRole('region', { name: 'History' })).toBeInTheDocument()
+    expect(screen.queryByText(/has grown back/)).not.toBeInTheDocument()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  const grown = (path: string, label: string) => ({
+    path, label, kind: 'cleanup' as const, cleanedAt: NOW - 86400, cleanedBytes: 1024 ** 3, bytes: 1024 ** 3,
+  })
+  const twoGrown = {
+    freed: 1,
+    trashed: 0,
+    cleans: 1,
+    months: [],
+    regrowth: { bytes: 2 * 1024 ** 3, asOf: NOW, items: [grown('/skip/a', 'skipped row'), grown('/h/.npm', 'npm cache')] },
+  }
+
+  it('leaves excluded folders out of the banner', async () => {
+    window.dscan.getSettings = () =>
+      Promise.resolve({ staleDays: 30, excludes: ['/skip'] }) as ReturnType<typeof window.dscan.getSettings>
+    render(<App />)
+    await act(async () => {})
+    act(() => emit({ event: 'history', history: twoGrown }))
+    expect(screen.getByText('1.0 GB has grown back since you cleaned — npm cache')).toBeInTheDocument()
+  })
+
+  it('shows no regrowth while the excludes are unknown', async () => {
+    window.dscan.getSettings = () => Promise.reject(new Error('boom'))
+    render(<App />)
+    await act(async () => {})
+    act(() => emit({ event: 'history', history: twoGrown }))
+    expect(screen.queryByText(/has grown back/)).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /freed all time/ }))
+    expect(screen.getByRole('region', { name: 'History' })).toBeInTheDocument()
+    expect(screen.queryByText('skipped row')).not.toBeInTheDocument()
+  })
+})
+
+describe('App without settings', () => {
+  it.each(['Projects', 'Map'])('%s: Change offers no picker and scans nothing, the excludes are unknown', async (tab) => {
+    window.dscan.getSettings = () => Promise.reject(new Error('boom'))
+    window.dscan.pickFolder = vi.fn(() => Promise.resolve('/picked'))
+    render(<App />)
+    await act(async () => {})
+    fireEvent.click(screen.getByRole('button', { name: tab }))
+    send.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: /change/i }))
+    await act(async () => {})
+    expect(window.dscan.pickFolder).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
+})
+
+describe('App map trash', () => {
+  it('trashes on the Map tab even if another view is showing when confirmed', async () => {
+    render(<App />)
+    await act(async () => {})
+    fireEvent.click(screen.getByRole('button', { name: 'Map' }))
+    act(() =>
+      emit({
+        event: 'tree',
+        tab: 'map',
+        node: {
+          name: 'home',
+          path: '/h',
+          bytes: 100,
+          dir: true,
+          children: [{ name: 'cache', path: '/h/cache', bytes: 100, dir: false }],
+        },
+      }),
+    )
+    fireEvent.click(screen.getByTitle(/^\/h\/cache/))
+    fireEvent.click(screen.getByRole('button', { name: /Move to Trash/ }))
+    fireEvent.click(screen.getByRole('button', { name: 'History' })) // jsdom ignores the overlay
+    send.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Move to Trash' }))
+    expect(send.mock.calls.map((c) => c[0])).toEqual([{ cmd: 'trash', path: '/h/cache', tab: 'map', excludes: [] }])
+  })
+})
+
 describe('App when the settings cannot be loaded', () => {
   const failure = new Error(
     "Error invoking remote method 'dscan:getSettings': Error: Could not read the settings file /u/dscan/settings.json: bad JSON",
@@ -598,6 +829,7 @@ describe('App when the settings cannot be loaded', () => {
       fireEvent.click(screen.getByRole('button', { name }))
     })
   }
+  const sent = () => send.mock.calls.map((c) => c[0])
   const press = async (key: string) => {
     await act(async () => {
       fireEvent.keyDown(window, { key, metaKey: true })
@@ -628,13 +860,13 @@ describe('App when the settings cannot be loaded', () => {
     await click('Apps')
     await click(/Reload/)
     await press('r')
-    expect(send).not.toHaveBeenCalled()
+    expect(sent()).toEqual([{ cmd: 'history' }])
   })
 
-  it('sends nothing on mount or on tab switches', async () => {
+  it('asks only for history on mount and tab switches', async () => {
     await renderFailed()
     for (const tab of ['Projects', 'Toolchains', 'Map', 'Clean up']) await click(tab)
-    expect(send).not.toHaveBeenCalled()
+    expect(sent()).toEqual([{ cmd: 'history' }])
   })
 
   it.each(['Clean up', 'Projects', 'Toolchains', 'Map'])('starts no scan from Reload or Cmd+R on %s', async (tab) => {
@@ -771,6 +1003,31 @@ describe('App excluded folder shapes', () => {
     )
   })
 
+  it('refuses the disk root from the Map tab', async () => {
+    render(<App />)
+    await act(async () => {})
+    fireEvent.click(screen.getByRole('button', { name: 'Map' }))
+    act(() =>
+      emit({
+        event: 'tree',
+        tab: 'map',
+        node: {
+          name: 'top',
+          path: '',
+          bytes: 100,
+          dir: true,
+          children: [{ name: 'disk', path: '/', bytes: 100, dir: false }],
+        },
+      }),
+    )
+    fireEvent.click(screen.getByTitle(/^\/ /))
+    send.mockClear()
+    fireEvent.click(screen.getByRole('button', { name: 'Exclude' }))
+    expect(screen.getByRole('alert')).toHaveTextContent('The whole disk cannot be excluded.')
+    expect(window.dscan.setSettings).not.toHaveBeenCalled()
+    expect(send).not.toHaveBeenCalled()
+  })
+
   it('refuses the disk root from a row whose parent is the root', async () => {
     render(<App />)
     await act(async () => {})
@@ -780,5 +1037,40 @@ describe('App excluded folder shapes', () => {
     fireEvent.click(screen.getByRole('button', { name: 'Exclude from scans' }))
     expect(screen.getByRole('alert')).toHaveTextContent('The whole disk cannot be excluded.')
     expect(window.dscan.setSettings).not.toHaveBeenCalled()
+  })
+
+  const excludeRow = (label: string) => {
+    const buttons = screen.getAllByRole('button', { name: 'Exclude from scans' })
+    fireEvent.click(buttons[screen.getAllByText(/^\/(node_modules|b\/cache|c\/cache)$/).findIndex((n) => n.textContent === label)])
+  }
+  const twoRows = async () => {
+    render(<App />)
+    await act(async () => {})
+    act(() => {
+      emit({ event: 'item', tab: 'cleanup', item: row('/node_modules', { kind: 'node_modules' }) })
+      emit({ event: 'item', tab: 'cleanup', item: row('/b/cache') })
+      emit({ event: 'item', tab: 'cleanup', item: row('/c/cache') })
+    })
+  }
+
+  it('clears the refusal once a folder is excluded', async () => {
+    await twoRows()
+    excludeRow('/node_modules')
+    expect(screen.getByRole('alert')).toHaveTextContent('The whole disk cannot be excluded.')
+    await act(async () => excludeRow('/b/cache'))
+    expect(window.dscan.setSettings).toHaveBeenCalledWith({ excludes: ['/b/cache'] })
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  })
+
+  it('keeps a save failure on screen when an exclude is refused', async () => {
+    Object.assign(window.dscan, { setSettings: () => Promise.reject(new Error('ENOSPC')) })
+    await twoRows()
+    await act(async () => excludeRow('/b/cache'))
+    expect(screen.getByRole('alert')).toHaveTextContent('Could not save your settings. ENOSPC.')
+    excludeRow('/node_modules')
+    const shown = () => screen.getAllByRole('alert').map((a) => a.textContent)
+    expect(shown()).toEqual(['Could not save your settings. ENOSPC.', 'The whole disk cannot be excluded.'])
+    await act(async () => excludeRow('/c/cache'))
+    expect(shown()).toEqual(['Could not save your settings. ENOSPC.'])
   })
 })

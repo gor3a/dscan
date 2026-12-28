@@ -51,3 +51,9 @@ func TestApplyKeepPolicyMarksNewestPerToolchain(t *testing.T) {
 		t.Error("non-newest, non-in-use nvm should be reclaimable")
 	}
 }
+
+func TestCompareVersionsExported(t *testing.T) {
+	if CompareVersions("v20.19.4", "v20.5.1") != 1 || CompareVersions("v18.0.0", "v20.0.0") != -1 || CompareVersions("1.2", "1.2") != 0 {
+		t.Error("CompareVersions must order by numeric segments")
+	}
+}

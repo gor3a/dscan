@@ -10,26 +10,22 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sort"
 	"strings"
-
-	tea "github.com/charmbracelet/bubbletea"
+	"time"
 
 	"github.com/gor3a/disk-scan/internal/clean"
 	"github.com/gor3a/disk-scan/internal/engine"
+	"github.com/gor3a/disk-scan/internal/history"
 	"github.com/gor3a/disk-scan/internal/notify"
 	"github.com/gor3a/disk-scan/internal/rules"
 	"github.com/gor3a/disk-scan/internal/serve"
 )
 
+// version is rewritten by scripts/release_lib.sh (set_go_version), which needs
+// this tab-indented `version = "x.y.z"` line inside a var block.
 var (
-	flagSystem  = flag.Bool("system", false, "also scan system dirs (slow/permissioned)")
-	flagDryRun  = flag.Bool("dry-run", false, "preview actions without deleting")
-	flagYes     = flag.Bool("yes", false, "non-interactive: clean all SAFE items (caches/build) without the TUI; skips REVIEW/KEEP and tool-commands")
-	flagVersion = flag.Bool("version", false, "print version and exit")
-	// flagSettings and flagNoSettings choose the excluded folders.
-	flagSettings   = flag.String("settings", "", "`path` to a desktop app settings.json whose excluded folders are never scanned or cleaned (default: the desktop app's own file, if present)")
-	flagNoSettings = flag.Bool("no-settings", false, "ignore the desktop app's settings file and its excluded folders")
-	version        = "0.10.0"
+	version = "0.10.0"
 )
 
 // isServeMode reports whether dscan was invoked as `dscan serve` (the headless
@@ -43,6 +39,99 @@ var errNoHome = errors.New("home directory unknown (is $HOME set?)")
 const notifyThreshold = 500 << 20 // 500 MiB — below this, don't nag
 
 func isNotifyMode(args []string) bool { return len(args) > 1 && args[1] == "notify" }
+
+// openHistory opens the shared history store. Only the modes that use history
+// call it: opening also imports the desktop app's old log.
+func openHistory() *history.Store { return history.Open(history.DefaultDir()) }
+
+// newCleanupScan builds the snapshot of a finished cleanup scan, stamped with
+// the time the scan started. It stores nothing: writing takes the history lock,
+// so callers do that after any clean.
+func newCleanupScan(items []rules.Item, source, home string, started time.Time) history.Scan {
+	d, _ := engine.DiskUsage(home)
+	return history.NewScan(items, source, "cleanup", "", d.Free, d.Total, started)
+}
+
+// recordClean logs a clean that really ran. Dry runs and cleans that found
+// nothing to act on are not history.
+func recordClean(hist *history.Store, res clean.Result, source, tab string, dry bool, now time.Time) {
+	if dry || hist == nil {
+		return
+	}
+	if c := history.NewClean(res, source, tab, now); c.Count > 0 {
+		_ = hist.RecordClean(c)
+	}
+}
+
+// runHistory implements the text forms of `dscan history [--clear]`. Only a
+// failed clear is an error.
+func runHistory(w io.Writer, hist *history.Store, wipe bool, now time.Time) error {
+	if hist == nil {
+		fmt.Fprintln(w, "History is off (DSCAN_NO_HISTORY is set, or no config directory was found).")
+		if wipe {
+			fmt.Fprintln(w, "The log was not cleared.")
+		}
+		return nil
+	}
+	if wipe {
+		if err := hist.Clear(); err != nil {
+			return fmt.Errorf("could not clear history: %w", err)
+		}
+		fmt.Fprintln(w, "History cleared.")
+		return nil
+	}
+	cleans, scans := hist.Load()
+	if len(cleans) == 0 && len(scans) == 0 {
+		fmt.Fprintln(w, "No history yet.")
+		return nil
+	}
+	sum := history.Summarize(cleans, scans, now)
+	day := func(at int64) string { return time.Unix(at, 0).Format("2006-01-02") }
+
+	if sum.Cleans == 0 {
+		fmt.Fprintln(w, "No cleans recorded yet.") // scans only so far
+	} else {
+		plural := "s"
+		if sum.Cleans == 1 {
+			plural = ""
+		}
+		fmt.Fprintf(w, "Freed %s across %d clean%s since %s", humized(sum.Freed+sum.Trashed), sum.Cleans, plural, day(sum.Since))
+		if sum.Trashed > 0 {
+			fmt.Fprintf(w, " (%s of it to the Trash)", humized(sum.Trashed))
+		}
+		fmt.Fprintln(w, ".")
+	}
+	if rg := sum.Regrowth; len(rg.Items) > 0 {
+		fmt.Fprintf(w, "\nGrown back since you cleaned (as of %s):\n", day(rg.AsOf))
+		for i, it := range rg.Items {
+			if i == 10 {
+				break
+			}
+			fmt.Fprintf(w, "  %8s  %-22s cleaned %s, was %s\n", humized(it.Bytes), printable(it.Label), day(it.CleanedAt), humized(it.CleanedBytes))
+		}
+	}
+	if len(sum.Recent) > 0 {
+		fmt.Fprintln(w, "\nRecent cleans:")
+		for i, c := range sum.Recent {
+			if i == 10 {
+				break
+			}
+			fmt.Fprintf(w, "  %s  %-9s  %-10s  %s  %d items\n", day(c.At), printable(c.Source), printable(c.Tab), cleanAmount(c), c.Count)
+		}
+	}
+	return nil
+}
+
+func cleanAmount(c history.Clean) string {
+	switch {
+	case c.Freed > 0 && c.Trashed > 0:
+		return humized(c.Freed) + " freed, " + humized(c.Trashed) + " to Trash"
+	case c.Trashed > 0:
+		return humized(c.Trashed) + " to Trash"
+	default:
+		return humized(c.Freed) + " freed"
+	}
+}
 
 // loadExcludes reads the desktop app's settings.json and returns its excludes
 // list, cleaned. A missing file, an object without the key or an empty list
@@ -151,7 +240,12 @@ func cliExcludes(home, path string, given, ignore bool) ([]string, error) {
 		}
 		return loadExcludes(path)
 	}
-	for _, p := range desktopSettingsPaths(runtime.GOOS, home, os.Getenv("XDG_CONFIG_HOME")) {
+	return savedExcludes(desktopSettingsPaths(runtime.GOOS, home, os.Getenv("XDG_CONFIG_HOME")))
+}
+
+// savedExcludes reads the first settings file of paths that is there.
+func savedExcludes(paths []string) ([]string, error) {
+	for _, p := range paths {
 		if _, err := os.Lstat(p); errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -177,53 +271,138 @@ func notifyPlan(settingsPath string, settingsGiven, noSettings, autoClean bool) 
 	return ex, autoClean
 }
 
-// runNotify scans caches, optionally cleans the SAFE selection, and posts a
-// desktop notification. Used by the scheduled background job (`dscan notify`).
-func runNotify(autoClean bool, settingsPath string, settingsGiven, noSettings bool) {
-	home, _ := os.UserHomeDir()
-	requested := autoClean
-	excludes, autoClean := notifyPlan(settingsPath, settingsGiven, noSettings, autoClean)
-	skipped := requested && !autoClean
-	items := engine.ScanAll(runtime.GOOS, home, false, nil, nil, excludes)
-	var reclaimable int64
-	for _, it := range items {
-		if it.Tier == rules.Safe && it.Path != "" && it.EffectiveMethod() == rules.Remove {
-			reclaimable += it.Bytes
-		}
-	}
-	var freed int64
-	if autoClean {
-		freed = clean.Run(engine.AutoSafeSelection(items), clean.Options{}).FreedBytes
-	}
-	notify.Notify("dscan", notifyMessage(reclaimable, autoClean, freed, skipped))
+const regrowthFloor = 100 << 20 // 100 MiB — smaller regrowth is not worth a sentence
+
+// sized is a name and a size, for "npm cache 1.4GB" lists in notifications.
+type sized struct {
+	label string
+	bytes int64
 }
 
-// notifyMessage builds the notification text; "" means stay silent. skipped
-// means auto-clean was requested but the fail-safe disabled it, which is always
-// worth telling the user.
-func notifyMessage(reclaimable int64, cleaned bool, freed int64, skipped bool) string {
-	if skipped {
+// notifyFacts is everything the scheduled notification can talk about.
+type notifyFacts struct {
+	reclaimable int64   // SAFE bytes found by this scan
+	cleaned     bool    // the job ran with --clean
+	freed       int64   // bytes the auto-clean really removed
+	biggest     []sized // SAFE items found, or (when cleaned) the items freed
+	regrown     int64   // bytes that grew back since they were last cleaned
+	regrownTop  []sized
+	skipped     bool // auto-clean was asked for but the settings could not be read
+}
+
+// topSized names the n largest entries: "a 1.4GB, b 1.1GB and 5 more".
+func topSized(list []sized, n int) string {
+	list = append([]sized(nil), list...)
+	sort.SliceStable(list, func(i, j int) bool { return list[i].bytes > list[j].bytes })
+	var parts []string
+	for i, s := range list {
+		if i == n {
+			break
+		}
+		parts = append(parts, s.label+" "+humized(s.bytes))
+	}
+	out := strings.Join(parts, ", ")
+	if extra := len(list) - n; extra > 0 {
+		out += fmt.Sprintf(" and %d more", extra)
+	}
+	return out
+}
+
+// notifyRun does the scheduled job's work: scan, snapshot, optionally clean the
+// SAFE selection and record it, and gather what the notification can say. now is
+// taken before the scan starts.
+func notifyRun(autoClean bool, excludes []string, hist *history.Store, home string, now time.Time) notifyFacts {
+	items := protect(engine.ScanAll(runtime.GOOS, home, false, nil, nil, excludes), excludes)
+	sc := newCleanupScan(items, "scheduled", home, now)
+	// Written last: storing takes the history lock, and a stuck holder must not
+	// stall the auto-clean.
+	defer func() { _ = hist.RecordScan(sc) }()
+	safe := engine.AutoSafeSelection(items)
+	f := notifyFacts{reclaimable: sc.Reclaimable}
+	if autoClean {
+		c := history.NewClean(clean.Run(safe, clean.Options{}), "scheduled", "cleanup", time.Now())
+		if c.Count > 0 {
+			_ = hist.RecordClean(c)
+		}
+		f.cleaned, f.freed = true, c.Freed
+		for _, it := range c.Items {
+			if n := it.Bytes - it.Left; it.Err == "" && n > 0 {
+				f.biggest = append(f.biggest, sized{it.Label, n})
+			}
+		}
+		return f
+	}
+	for _, it := range safe {
+		f.biggest = append(f.biggest, sized{it.Label, it.Bytes})
+	}
+	cleans, _ := hist.Load()
+	rg := history.Regrowth(cleans, []history.Scan{sc}) // against the scan we just did
+	f.regrown = rg.Bytes
+	for _, it := range rg.Items {
+		f.regrownTop = append(f.regrownTop, sized{it.Label, it.Bytes})
+	}
+	return f
+}
+
+// runNotify is the scheduled background job
+// (`dscan notify [--clean] [--settings <path>] [--no-settings]`).
+func runNotify(autoClean bool, settingsPath string, settingsGiven, noSettings bool, hist *history.Store) {
+	notify.Notify("dscan", notifyMessage(scheduledFacts(autoClean, settingsPath, settingsGiven, noSettings, hist)))
+}
+
+// scheduledFacts runs the scheduled job under the settings. If the excluded
+// folders are unknown, the scan may cover one: nothing from it is stored or
+// named, and nothing is cleaned.
+func scheduledFacts(autoClean bool, settingsPath string, settingsGiven, noSettings bool, hist *history.Store) notifyFacts {
+	home, _ := os.UserHomeDir()
+	// Asked as if cleaning, notifyPlan's answer is "are the excludes known".
+	excludes, known := notifyPlan(settingsPath, settingsGiven, noSettings, true)
+	if !known {
+		hist = nil
+	}
+	f := notifyRun(autoClean && known, excludes, hist, home, time.Now())
+	f.skipped = autoClean && !known
+	if !known {
+		f.biggest = nil
+	}
+	return f
+}
+
+// notifyMessage turns the facts into one short notification body, or "" when
+// there is nothing worth interrupting for. A skipped auto-clean is always worth
+// it, but names nothing: the excludes are unknown.
+func notifyMessage(f notifyFacts) string {
+	detail := func(prefix string, list []sized) string {
+		if names := topSized(list, 2); names != "" {
+			return prefix + names + "."
+		}
+		return "."
+	}
+	switch {
+	case f.skipped:
 		msg := "Auto-clean skipped: settings could not be read."
-		if reclaimable >= notifyThreshold {
-			msg = humized(reclaimable) + " can be freed. " + msg
+		if f.reclaimable >= notifyThreshold {
+			msg = humized(f.reclaimable) + " can be freed. " + msg
 		}
 		return msg
-	}
-	if cleaned {
-		if freed <= 0 {
-			return ""
-		}
-		return "Freed " + humized(freed) + "."
-	}
-	if reclaimable < notifyThreshold {
+	case f.cleaned && f.freed <= 0:
 		return ""
+	case f.cleaned:
+		return "Freed " + humized(f.freed) + detail(": ", f.biggest)
+	case f.reclaimable < notifyThreshold:
+		return ""
+	case f.regrown >= regrowthFloor && len(f.regrownTop) > 0:
+		return humized(f.reclaimable) + " can be freed. " + humized(f.regrown) +
+			" grew back since you last cleaned" + detail(": ", f.regrownTop)
+	default:
+		return humized(f.reclaimable) + " can be freed" + detail(". Biggest: ", f.biggest)
 	}
-	return humized(reclaimable) + " can be freed."
 }
 
 // runNotifyArgs parses `dscan notify ...`. Anything it does not understand may
-// have been meant to protect folders, so it never auto-cleans then.
-func runNotifyArgs(args []string) {
+// have been meant to protect folders, so it never auto-cleans then. The history
+// store is opened only once the arguments are accepted.
+func runNotifyArgs(args []string, open func() *history.Store) {
 	fs := flag.NewFlagSet("notify", flag.ContinueOnError)
 	fs.SetOutput(io.Discard) // the error is printed below
 	autoClean := fs.Bool("clean", false, "")
@@ -238,34 +417,21 @@ func runNotifyArgs(args []string) {
 		err = fmt.Errorf("unexpected argument %q", fs.Arg(0))
 	case strings.HasPrefix(*settings, "-"): // `--settings --clean` eats the flag
 		err = errors.New("--settings needs a path")
+	case given && *noSettings:
+		err = errors.New("--settings and --no-settings cannot be used together")
 	}
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "dscan notify: bad arguments, skipping auto-clean:", err)
-		notify.Notify("dscan", notifyMessage(0, false, 0, true))
+		notify.Notify("dscan", notifyMessage(notifyFacts{skipped: true}))
 		return
 	}
-	runNotify(*autoClean, *settings, given, *noSettings)
-}
-
-// runYes is the non-interactive mode: clean the regenerable SAFE items. It
-// refuses to scan or clean when the excluded folders are unknown.
-func runYes(home string, system, dryRun bool, settingsPath string, settingsGiven, noSettings bool) error {
-	excludes, err := cliExcludes(home, settingsPath, settingsGiven, noSettings)
-	if errors.Is(err, errNoHome) {
-		return fmt.Errorf("refusing to clean: %w", err)
-	}
-	if err != nil {
-		return fmt.Errorf("excluded folders unknown, refusing to clean (fix the settings file or pass --no-settings): %w", err)
-	}
-	items := engine.ScanAll(runtime.GOOS, home, system, nil, nil, excludes)
-	report(clean.Run(engine.AutoSafeSelection(items), clean.Options{DryRun: dryRun}), dryRun)
-	return nil
+	runNotify(*autoClean, *settings, given, *noSettings, open())
 }
 
 func main() {
 	if isServeMode(os.Args) {
 		home, _ := os.UserHomeDir()
-		if err := serve.Run(os.Stdin, os.Stdout, runtime.GOOS, home); err != nil {
+		if err := serve.Run(os.Stdin, os.Stdout, runtime.GOOS, home, openHistory()); err != nil {
 			fmt.Fprintln(os.Stderr, "serve error:", err)
 			os.Exit(1)
 		}
@@ -273,69 +439,25 @@ func main() {
 	}
 
 	if isNotifyMode(os.Args) {
-		runNotifyArgs(os.Args)
+		runNotifyArgs(os.Args, openHistory)
 		return
 	}
 
-	flag.Parse()
-	if *flagVersion {
-		fmt.Println("dscan", version)
-		return
-	}
-	// Parsing stops at the first stray argument, so later flags such as
-	// --settings or --dry-run would be silently ignored.
-	if flag.NArg() > 0 {
-		fmt.Fprintf(os.Stderr, "dscan: unexpected argument %q\n", flag.Arg(0))
-		os.Exit(2)
-	}
-	home, _ := os.UserHomeDir()
-	settingsGiven := false
-	flag.Visit(func(f *flag.Flag) { settingsGiven = settingsGiven || f.Name == "settings" })
-
-	// Non-interactive mode: clean the regenerable SAFE items and exit. Useful
-	// for scripts/CI and any context without a TTY.
-	if *flagYes {
-		if err := runYes(home, *flagSystem, *flagDryRun, *flagSettings, settingsGiven, *flagNoSettings); err != nil {
-			fmt.Fprintln(os.Stderr, "dscan:", err)
-			os.Exit(1)
-		}
-		return
-	}
-
-	excludes, err := cliExcludes(home, *flagSettings, settingsGiven, *flagNoSettings)
-	var warning string
-	if err != nil {
-		warning = "WARNING: excluded folders unknown, protected folders may be listed: " + err.Error()
-		fmt.Fprintln(os.Stderr, "dscan:", warning)
-	}
-	items := engine.ScanAll(runtime.GOOS, home, *flagSystem, nil, nil, excludes)
-
-	m := newProgram(items)
-	m.warning = warning
-	prog := tea.NewProgram(m)
-	final, err := prog.Run()
-	if err != nil {
-		fmt.Fprintln(os.Stderr, "error:", err)
-		os.Exit(1)
-	}
-	pm := final.(*programModel)
-	if !pm.confirmed {
-		return
-	}
-	res := clean.Run(pm.model.Selected(), clean.Options{DryRun: *flagDryRun})
-	report(res, *flagDryRun)
+	os.Exit(newCLIEnv().run(os.Args[1:]))
 }
 
-func report(res clean.Result, dry bool) {
+// printSummary reports a finished clean: one line on stdout, one line per
+// failed item on stderr.
+func printSummary(stdout, stderr io.Writer, res clean.Result, dry bool) {
 	verb := "Freed"
 	if dry {
 		verb = "Would free"
 	}
-	fmt.Printf("%s %s across %d items (%d skipped).\n",
+	fmt.Fprintf(stdout, "%s %s across %d items (%d skipped).\n",
 		verb, humized(res.FreedBytesOrPlanned(dry)), len(res.Actions), len(res.Skipped))
 	for _, a := range res.Actions {
 		if a.Err != nil {
-			fmt.Fprintf(os.Stderr, "  ! %s: %v\n", a.Item.Label, a.Err)
+			fmt.Fprintln(stderr, printable(fmt.Sprintf("  ! %s: %v", a.Item.Label, a.Err)))
 		}
 	}
 }

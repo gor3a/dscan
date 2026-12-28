@@ -14,7 +14,7 @@ func runOne(t *testing.T, home string, req Request) []Event {
 	t.Helper()
 	in, _ := json.Marshal(req)
 	var out bytes.Buffer
-	if err := Run(strings.NewReader(string(in)+"\n"), &out, "darwin", home); err != nil {
+	if err := Run(strings.NewReader(string(in)+"\n"), &out, "darwin", home, nil); err != nil {
 		t.Fatal(err)
 	}
 	var evs []Event
@@ -125,7 +125,7 @@ func TestServeScanEmitsDiskItemsAndDone(t *testing.T) {
 
 	var out strings.Builder
 	in := strings.NewReader(`{"cmd":"scan"}` + "\n")
-	if err := Run(in, &out, "linux", home); err != nil {
+	if err := Run(in, &out, "linux", home, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -160,7 +160,7 @@ func TestServeCancelStillFinishesCleanly(t *testing.T) {
 	// scan goroutine must still emit a terminal scanDone.
 	var out strings.Builder
 	in := strings.NewReader(`{"cmd":"scan"}` + "\n" + `{"cmd":"cancel"}` + "\n")
-	if err := Run(in, &out, "linux", home); err != nil {
+	if err := Run(in, &out, "linux", home, nil); err != nil {
 		t.Fatal(err)
 	}
 	var sawDone bool
@@ -199,7 +199,7 @@ func TestServeConcurrentScansDoNotCancelEachOther(t *testing.T) {
 	in := strings.NewReader(
 		`{"cmd":"scan"}` + "\n" +
 			`{"cmd":"scan","kind":"projects","root":"` + root + `"}` + "\n")
-	if err := Run(in, &out, "linux", home); err != nil {
+	if err := Run(in, &out, "linux", home, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -237,7 +237,7 @@ func TestServeScanProjects(t *testing.T) {
 
 	var out strings.Builder
 	in := strings.NewReader(`{"cmd":"scan","kind":"projects","root":"` + root + `"}` + "\n")
-	if err := Run(in, &out, "darwin", root); err != nil {
+	if err := Run(in, &out, "darwin", root, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -266,7 +266,7 @@ func TestServeMapEmitsTree(t *testing.T) {
 	}
 	var out strings.Builder
 	in := strings.NewReader(`{"cmd":"map","root":"` + root + `"}` + "\n")
-	if err := Run(in, &out, "darwin", root); err != nil {
+	if err := Run(in, &out, "darwin", root, nil); err != nil {
 		t.Fatal(err)
 	}
 	var sawTree bool
@@ -293,7 +293,7 @@ func TestServeTrashMovesPath(t *testing.T) {
 	t.Setenv("DSCAN_TRASH_DIR", trashDir)
 	var out strings.Builder
 	in := strings.NewReader(`{"cmd":"trash","path":"` + target + `"}` + "\n")
-	if err := Run(in, &out, "darwin", root); err != nil {
+	if err := Run(in, &out, "darwin", root, nil); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(target); !os.IsNotExist(err) {
@@ -312,7 +312,7 @@ func TestServeScanProjectsExcludes(t *testing.T) {
 	var out strings.Builder
 	in := strings.NewReader(`{"cmd":"scan","kind":"projects","root":"` + root +
 		`","excludes":["` + filepath.Join(root, "skip") + `"]}` + "\n")
-	if err := Run(in, &out, "darwin", root); err != nil {
+	if err := Run(in, &out, "darwin", root, nil); err != nil {
 		t.Fatal(err)
 	}
 	for _, e := range decodeEvents(t, out.String()) {
@@ -337,7 +337,7 @@ func TestServeCleanDryRunRemovesNothing(t *testing.T) {
 	in := strings.NewReader(
 		`{"cmd":"scan"}` + "\n" +
 			`{"cmd":"clean","tab":"cleanup","ids":["` + cacheID + `"],"dryRun":true}` + "\n")
-	if err := Run(in, &out, "linux", home); err != nil {
+	if err := Run(in, &out, "linux", home, nil); err != nil {
 		t.Fatal(err)
 	}
 
@@ -383,7 +383,7 @@ func TestServeScanToolchains(t *testing.T) {
 	// goos "linux" so the iOS provider is skipped in this test.
 	var out strings.Builder
 	in := strings.NewReader(`{"cmd":"scan","kind":"toolchains"}` + "\n")
-	if err := Run(in, &out, "linux", home); err != nil {
+	if err := Run(in, &out, "linux", home, nil); err != nil {
 		t.Fatal(err)
 	}
 

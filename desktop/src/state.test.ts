@@ -355,6 +355,51 @@ describe('cleanPlan', () => {
   })
 })
 
+describe('history', () => {
+  const summary = {
+    freed: 500,
+    trashed: 20,
+    cleans: 3,
+    months: [],
+    regrowth: { bytes: 7, items: [{ path: '/a', label: 'a', kind: 'cleanup' as const, cleanedAt: 1, cleanedBytes: 9, bytes: 7 }] },
+  }
+
+  it('starts empty', () => {
+    const s = initialState()
+    expect(s.history).toEqual({ freed: 0, trashed: 0, cleans: 0, months: [], regrowth: { bytes: 0 } })
+  })
+
+  it('a history event replaces the summary and touches nothing else', () => {
+    let s = reduce(initialState(), { type: 'startScan', tab: 'cleanup' })
+    s = reduce(s, { type: 'event', event: { event: 'item', tab: 'cleanup', item: item('a') } })
+    const before = s
+    s = reduce(s, { type: 'event', event: { event: 'history', history: summary } })
+    expect(s).toEqual({ ...before, history: summary })
+  })
+
+  it('the history view behaves like a tab without a scan slice', () => {
+    let s = reduce(initialState(), { type: 'setTab', tab: 'history' })
+    expect(s.tab).toBe('history')
+    expect(activeTab(s)).toBe(s.cleanup) // harmless placeholder, like schedule
+    const cleanup = s.cleanup
+    const history = s.history
+    s = reduce(s, { type: 'setSelection', selection: new Set(['x']) })
+    expect(s.history).toBe(history) // must not write a TabState over the summary
+    s = reduce(s, { type: 'stopScan' })
+    expect(s.history).toBe(history)
+    // a clean result that arrives while History is visible and carries no tab
+    s = reduce(s, { type: 'event', event: { event: 'cleanResult', freed: 5 } })
+    expect(s.result).toEqual({ freed: 5, trashed: 0, errors: [] })
+    expect(s.cleanup).toBe(cleanup)
+  })
+
+  it('startScan on a view without a scan slice changes nothing', () => {
+    const s = initialState()
+    expect(reduce(s, { type: 'startScan', tab: 'history' })).toBe(s)
+    expect(reduce(s, { type: 'startScan', tab: 'schedule' })).toBe(s)
+  })
+})
+
 describe('refused rows', () => {
   it('keeps the rows the engine did not delete and drops the rest', () => {
     let s = initialState()

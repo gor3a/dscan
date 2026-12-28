@@ -15,6 +15,7 @@ import (
 	"github.com/gor3a/disk-scan/internal/apps"
 	"github.com/gor3a/disk-scan/internal/clean"
 	"github.com/gor3a/disk-scan/internal/engine"
+	"github.com/gor3a/disk-scan/internal/history"
 	"github.com/gor3a/disk-scan/internal/rules"
 	"github.com/gor3a/disk-scan/internal/scan"
 	"github.com/gor3a/disk-scan/internal/toolchains"
@@ -24,17 +25,19 @@ import (
 // out. It is the GUI sidecar entry point (`dscan serve`). Requests are read on
 // a separate goroutine so a `cancel` arriving mid-scan is acted on immediately;
 // scan and clean run asynchronously. Run returns once in is exhausted and all
-// in-flight work has drained.
-func Run(in io.Reader, out io.Writer, goos, home string) error {
-	return run(in, out, goos, home, serveOpts{})
+// in-flight work has drained. hist records cleans and scans; nil turns history
+// off.
+func Run(in io.Reader, out io.Writer, goos, home string, hist *history.Store) error {
+	return run(in, out, goos, home, serveOpts{hist: hist})
 }
 
-// serveOpts are test seams for the cleanPlan git and process stages; zero
-// values select the real implementations.
+// serveOpts are test seams for the cleanPlan git and process stages (zero
+// values select the real implementations) plus the history store (nil = off).
 type serveOpts struct {
 	budget  time.Duration
 	gitFn   func(ctx context.Context, roots []string) []gitState
 	procsFn func(ctx context.Context, items []planItem) (procs []procInfo, unavailable bool)
+	hist    *history.Store
 }
 
 func run(in io.Reader, out io.Writer, goos, home string, opts serveOpts) error {
@@ -101,6 +104,10 @@ func run(in io.Reader, out io.Writer, goos, home string, opts serveOpts) error {
 			s.appLeftovers(req.Path)
 		case "uninstall":
 			s.uninstall(req.Tab, req.Paths)
+		case "history":
+			s.async(func() { s.updateHistory(nil) })
+		case "historyClear":
+			s.async(func() { s.updateHistory(func(h *history.Store) { _ = h.Clear() }) })
 		}
 	}
 	s.wg.Wait()
@@ -113,6 +120,7 @@ type server struct {
 	home, goos string
 	enc        *json.Encoder
 	mu         sync.Mutex // guards enc + byID + tabIDs + cancels + rootOf
+	histMu     sync.Mutex // serializes history changes with the summary they push; taken before mu, never after
 	byID       map[string]rules.Item
 	tabIDs     map[string]map[string]struct{} // ids scanned per tab, for per-tab clearing
 	cancels    map[string]chan struct{}       // in-flight scan cancel chan, keyed by tab
@@ -129,6 +137,52 @@ func (s *server) emit(e Event) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	_ = s.enc.Encode(e) // Encoder appends the newline
+}
+
+// async runs fn off the request loop; Run waits for it before returning. History
+// work goes through it because it can wait for another process's lock.
+func (s *server) async(fn func()) {
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		fn()
+	}()
+}
+
+// updateHistory applies change (nil = none) to the store and sends the
+// resulting summary. Holding histMu across change, load and emit means the last
+// summary sent is always the newest, even when a scan and a clean finish
+// together. With history off the summary is empty, so the GUI always gets an
+// answer.
+func (s *server) updateHistory(change func(*history.Store)) {
+	s.histMu.Lock()
+	defer s.histMu.Unlock()
+	if change != nil {
+		change(s.opts.hist)
+	}
+	cleans, scans := s.opts.hist.Load()
+	sum := history.Summarize(cleans, scans, time.Now())
+	s.emit(Event{Event: "history", History: &sum})
+}
+
+// recordClean logs a finished clean and pushes the refreshed summary. Callers
+// invoke it after emitting cleanResult: history is best-effort and must never
+// delay or change the result of a clean.
+func (s *server) recordClean(c history.Clean) {
+	if s.opts.hist == nil || c.Count == 0 {
+		return
+	}
+	s.updateHistory(func(h *history.Store) { _ = h.RecordClean(c) })
+}
+
+// recordScan stores the snapshot of a completed scan and pushes the refreshed
+// summary. Callers invoke it after emitting scanDone, and never for a
+// cancelled scan (its item list is partial).
+func (s *server) recordScan(sc history.Scan) {
+	if s.opts.hist == nil {
+		return
+	}
+	s.updateHistory(func(h *history.Store) { _ = h.RecordScan(sc) })
 }
 
 // beginScan supersedes any in-flight scan for tab, clears that tab's scanned
@@ -222,26 +276,36 @@ func (s *server) trashPath(tab, path string) {
 		return
 	}
 	size, _ := scan.DirSizeCancel(path, nil)
+	it := history.CleanItem{Path: path, Label: filepath.Base(path), Bytes: size, Tier: "REVIEW", Method: "trash"}
+	rec := history.Clean{Source: "desktop", Tab: tab, Count: 1}
 	if err := clean.Trash(path); err != nil {
-		s.emit(Event{Event: "cleanResult", Tab: tab, Errors: []string{err.Error()}})
-		return
+		it.Err = err.Error()
+		s.emit(Event{Event: "cleanResult", Tab: tab, Errors: []string{it.Err}})
+	} else {
+		rec.Trashed = size
+		s.emit(Event{Event: "cleanResult", Tab: tab, Trashed: size})
 	}
-	s.emit(Event{Event: "cleanResult", Tab: tab, Trashed: size})
+	rec.At, rec.Items = time.Now().Unix(), []history.CleanItem{it}
+	s.async(func() { s.recordClean(rec) })
 }
 
 func (s *server) runScanProjects(tab, root string, cancel <-chan struct{}, excludes []string) {
 	if root == "" {
 		root = s.home
 	}
-	if d, err := engine.DiskUsage(root); err == nil {
+	started := time.Now() // stamps the snapshot, see runScan
+	d, derr := engine.DiskUsage(root)
+	if derr == nil {
 		s.emit(Event{Event: "disk", Tab: tab, Disk: &diskInfo{Used: d.Used, Free: d.Free, Total: d.Total}})
 	}
 	n := 0
 	var bytes int64
+	var found []rules.Item // every artifact of this scan, for the history snapshot
 	engine.FindProjects(root, func(p engine.Project) {
-		dto := projectDTO(p)
+		it, dto := ProjectItem(p)
+		found = append(found, it)
 		s.mu.Lock()
-		s.recordID(tab, dto.ID, rules.Item{Path: p.Path, Label: dto.Label, Bytes: p.Bytes, Tier: rules.Safe, Method: rules.Remove})
+		s.recordID(tab, dto.ID, it)
 		s.rootOf[dto.ID] = p.Root
 		s.mu.Unlock()
 		s.emit(Event{Event: "item", Tab: tab, Item: &dto})
@@ -250,6 +314,19 @@ func (s *server) runScanProjects(tab, root string, cancel <-chan struct{}, exclu
 		s.emit(Event{Event: "progress", Tab: tab, Phase: "projects", Scanned: n, Bytes: bytes, Path: p.Path})
 	}, cancel, excludes)
 	s.emit(Event{Event: "scanDone", Tab: tab, Reclaimable: bytes})
+	if !canceledCh(cancel) && !scan.NewExcludes(excludes).IsExcluded(root) && listable(root) {
+		s.recordScan(history.NewScan(found, "desktop", "projects", root, d.Free, d.Total, started))
+	}
+}
+
+// listable reports whether FindProjects could actually look inside root.
+func listable(root string) bool {
+	fi, err := os.Lstat(root) // WalkDir does not follow a root symlink
+	if err != nil || !fi.IsDir() {
+		return false
+	}
+	_, err = os.ReadDir(root)
+	return err == nil
 }
 
 func (s *server) runScanToolchains(tab string, cancel <-chan struct{}, excludes []string) {
@@ -263,23 +340,14 @@ func (s *server) runScanToolchains(tab string, cancel <-chan struct{}, excludes 
 		if protected(ex, v.Path) {
 			return
 		}
-		tier := rules.Review
-		if v.InUse {
-			tier = rules.Keep
-		}
-		it := rules.Item{
-			Path: v.Path, Label: v.Version, Bytes: v.Bytes,
-			Category: rules.Toolchains, Tier: tier, Method: v.Method,
-			Command: v.Command, Source: rules.Heuristic,
-		}
-		dto := toolchainDTO(it, v.Toolchain, v.Modified)
+		it, dto := ToolchainItem(v)
 		s.mu.Lock()
 		s.recordID(tab, dto.ID, it)
 		s.mu.Unlock()
 		s.emit(Event{Event: "item", Tab: tab, Item: &dto})
 		n++
 		bytes += v.Bytes
-		if tier == rules.Review {
+		if it.Tier == rules.Review {
 			reclaim += v.Bytes
 		}
 		s.emit(Event{Event: "progress", Tab: tab, Phase: "toolchains", Scanned: n, Bytes: bytes, Path: v.Path})
@@ -288,7 +356,9 @@ func (s *server) runScanToolchains(tab string, cancel <-chan struct{}, excludes 
 }
 
 func (s *server) runScan(tab string, system bool, cancel <-chan struct{}, excludes []string) {
-	if d, err := engine.DiskUsage(s.home); err == nil {
+	started := time.Now() // stamps the snapshot: a clean made while the scan runs must count as newer
+	d, derr := engine.DiskUsage(s.home)
+	if derr == nil {
 		s.emit(Event{Event: "disk", Tab: tab, Disk: &diskInfo{Used: d.Used, Free: d.Free, Total: d.Total}})
 	}
 
@@ -318,6 +388,9 @@ func (s *server) runScan(tab string, system bool, cancel <-chan struct{}, exclud
 		}
 	}
 	s.emit(Event{Event: "scanDone", Tab: tab, Reclaimable: total})
+	if !canceledCh(cancel) {
+		s.recordScan(history.NewScan(items, "desktop", "cleanup", "", d.Free, d.Total, started))
+	}
 }
 
 // inScope reports whether id may be acted on by a command for tab. Every tab
@@ -449,7 +522,14 @@ func (s *server) startClean(tab string, ids []string, dryRun bool) {
 				freed += a.Item.Bytes
 			}
 		}
+		var rec history.Clean // stays empty for a dry run, which is not recorded
+		if !dryRun {
+			// What was really removed, so the app's result and History agree.
+			rec = history.NewClean(res, "desktop", tab, time.Now())
+			freed, trashed = rec.Freed, rec.Trashed
+		}
 		s.emit(Event{Event: "cleanResult", Tab: tab, Freed: freed, Trashed: trashed, Errors: errs, Failed: failed})
+		s.recordClean(rec)
 	}()
 }
 
@@ -518,6 +598,8 @@ func (s *server) uninstall(tab string, paths []string) {
 		defer s.wg.Done()
 		var trashed int64
 		var errs, failed []string
+		var items []history.CleanItem
+		attempted := false // rejected paths alone are not a clean
 		ex := scan.NewExcludes(excludes)
 		// The app comes first. If it has to stay, its support files stay too:
 		// trashing them alone would leave it broken.
@@ -527,13 +609,18 @@ func (s *server) uninstall(tab string, paths []string) {
 			return
 		}
 		for _, p := range paths {
+			it := history.CleanItem{Path: p, Label: filepath.Base(p), Tier: "REVIEW", Method: "trash"}
 			if p == "" || !filepath.IsAbs(p) {
 				errs = append(errs, "invalid path: "+p)
+				it.Err = "invalid path"
+				items = append(items, it)
 				failed = append(failed, p)
 				continue
 			}
 			if _, err := os.Stat(p); err != nil {
 				errs = append(errs, err.Error())
+				it.Err = err.Error()
+				items = append(items, it)
 				failed = append(failed, p)
 				continue
 			}
@@ -543,14 +630,25 @@ func (s *server) uninstall(tab string, paths []string) {
 				continue
 			}
 			size, _ := scan.DirSizeCancel(p, nil)
+			it.Bytes = size
+			attempted = true
 			if err := clean.Trash(p); err != nil {
 				errs = append(errs, filepath.Base(p)+": "+err.Error())
+				it.Err = err.Error()
+				items = append(items, it)
 				failed = append(failed, p)
 				continue
 			}
 			trashed += size
+			items = append(items, it)
 		}
 		s.emit(Event{Event: "cleanResult", Tab: tab, Trashed: trashed, Errors: errs, Failed: failed})
+		if !attempted {
+			return
+		}
+		s.recordClean(history.Clean{
+			At: time.Now().Unix(), Source: "desktop", Tab: tab, Trashed: trashed, Count: len(items), Items: items,
+		})
 	}()
 }
 

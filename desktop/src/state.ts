@@ -1,7 +1,7 @@
-import type { DscanEvent, Disk, ItemDTO, TreeNode, AppDTO, Leftover, PlanItem, GitState, PlanProc } from './lib/protocol'
+import type { DscanEvent, Disk, ItemDTO, TreeNode, AppDTO, Leftover, PlanItem, GitState, PlanProc, HistorySummary } from './lib/protocol'
 import type { Selection } from './lib/selection'
 
-export type Tab = 'cleanup' | 'projects' | 'map' | 'apps' | 'schedule' | 'toolchains'
+export type Tab = 'cleanup' | 'projects' | 'map' | 'apps' | 'schedule' | 'toolchains' | 'history'
 
 export interface Settings {
   staleDays: number
@@ -71,6 +71,7 @@ export interface State {
   pendingCleanIds: string[]
   result?: CleanResult
   cleanPlan: CleanPlanState | null
+  history: HistorySummary
   settings: Settings
   modal: Modal
 }
@@ -99,6 +100,10 @@ function emptyApps(): AppsState {
   return { scanning: false, hostAppleSilicon: false, apps: [], leftovers: [] }
 }
 
+export function emptyHistory(): HistorySummary {
+  return { freed: 0, trashed: 0, cleans: 0, months: [], regrowth: { bytes: 0 } }
+}
+
 export function initialState(): State {
   return {
     tab: 'cleanup',
@@ -109,6 +114,7 @@ export function initialState(): State {
     apps: emptyApps(),
     pendingCleanIds: [],
     cleanPlan: null,
+    history: emptyHistory(),
     settings: {
       staleDays: 30,
       theme: 'system',
@@ -122,15 +128,22 @@ export function initialState(): State {
   }
 }
 
+// Tabs with no TabState of their own (map and apps have dedicated slices;
+// schedule and history have none).
+function hasNoTabState(tab: Tab): tab is 'map' | 'apps' | 'schedule' | 'history' {
+  return tab === 'map' || tab === 'apps' || tab === 'schedule' || tab === 'history'
+}
+
 // activeTab returns the TabState for the current tab. The Map tab has no
 // TabState (it uses the `map` slice); callers gate on `tab` and never render
 // TabState-driven UI on Map, so a cleanup placeholder is harmless here.
 export function activeTab(s: State): TabState {
-  // map/apps/schedule have no per-tab scan slice; return a harmless placeholder.
-  return s.tab === 'map' || s.tab === 'apps' || s.tab === 'schedule' ? s.cleanup : s[s.tab]
+  // map/apps/schedule/history have no per-tab scan slice; return a harmless placeholder.
+  return hasNoTabState(s.tab) ? s.cleanup : s[s.tab]
 }
 
-function setTabState(s: State, tab: Tab, t: TabState): State {
+// Only the tabs that own a TabState may be written through here.
+function setTabState(s: State, tab: 'cleanup' | 'projects' | 'toolchains', t: TabState): State {
   return { ...s, [tab]: t }
 }
 
@@ -147,6 +160,7 @@ export function reduce(s: State, a: Action): State {
           ...s,
           apps: { ...emptyApps(), hostAppleSilicon: s.apps.hostAppleSilicon, scanning: true },
         }
+      if (hasNoTabState(a.tab)) return s
       return setTabState(
         a.tab === 'projects' ? { ...s, cleanPlan: null } : s,
         a.tab,
@@ -157,7 +171,7 @@ export function reduce(s: State, a: Action): State {
       // flag. (A cancel may not produce a terminal event, so we settle the UI.)
       if (s.tab === 'map') return { ...s, map: { ...s.map, scanning: false } }
       if (s.tab === 'apps') return { ...s, apps: { ...s.apps, scanning: false } }
-      if (s.tab === 'schedule') return s
+      if (s.tab === 'schedule' || s.tab === 'history') return s
       return setTabState(s, s.tab, { ...activeTab(s), scanning: false })
     case 'startClean':
       return { ...s, pendingCleanIds: a.ids }
@@ -166,7 +180,7 @@ export function reduce(s: State, a: Action): State {
       // selection model (apps uses local component state), and activeTab() falls
       // back to the cleanup slice for them — so writing it back here would
       // clobber s.apps/s.map with a TabState. Ignore.
-      if (s.tab === 'map' || s.tab === 'apps' || s.tab === 'schedule') return s
+      if (hasNoTabState(s.tab)) return s
       return setTabState(s, s.tab, { ...activeTab(s), selection: a.selection })
     case 'setSettings':
       return { ...s, settings: a.settings }
@@ -201,7 +215,7 @@ function applyEvent(s: State, e: DscanEvent): State {
   if (e.event === 'cleanResult') {
     const result = { freed: e.freed ?? 0, trashed: e.trashed ?? 0, errors: e.errors ?? [] }
     const tab = e.tab ?? s.tab
-    if (tab === 'map' || tab === 'schedule') return { ...s, pendingCleanIds: [], result }
+    if (tab === 'map' || tab === 'schedule' || tab === 'history') return { ...s, pendingCleanIds: [], result }
     // Rows the engine refused or failed to delete stay listed.
     const failed = new Set(e.failed)
     const cleaned = new Set(s.pendingCleanIds.filter((id) => !failed.has(id)))
@@ -275,6 +289,9 @@ function applyEvent(s: State, e: DscanEvent): State {
 
   // `error` is not tab-scoped; it has no slice to update.
   if (e.event === 'error') return s
+
+  // The history summary is global: it belongs to no tab slice.
+  if (e.event === 'history') return { ...s, history: e.history }
 
   // Everything else is tab-scoped scan progress. Route strictly by event.tab so
   // concurrent scans on different tabs never cross-contaminate.

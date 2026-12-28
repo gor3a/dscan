@@ -209,21 +209,6 @@ func TestLockersOfMatchesThroughASymlinkedParent(t *testing.T) {
 	}
 }
 
-func TestUnescapeLsof(t *testing.T) {
-	for in, want := range map[string]string{
-		`/r/\xd9\x85/a`: "/r/م/a",
-		`/r/a\\xd9b`:    `/r/a\xd9b`, // an escaped backslash, not a byte
-		`/r/a\nb\tc`:    "/r/a\nb\tc",
-		`/r/bad\xz1\x1`: `/r/bad\xz1\x1`,
-		`/r/end\`:       `/r/end\`,
-		"/r/م/a":        "/r/م/a",
-	} {
-		if got := unescapeLsof(in); got != want {
-			t.Errorf("unescapeLsof(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
-
 func TestLockersOfFindsProcessUnderNonASCIIPathInCLocale(t *testing.T) {
 	if _, err := exec.LookPath("lsof"); err != nil {
 		t.Skip("lsof not installed")

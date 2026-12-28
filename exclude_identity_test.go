@@ -5,6 +5,8 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
+
+	"github.com/gor3a/disk-scan/internal/history"
 )
 
 // The scheduled job deletes unattended: excluding the real folder behind a
@@ -34,7 +36,7 @@ func TestNotifyCleanHonoursExcludeBehindSymlink(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	runNotifyArgs([]string{"dscan", "notify", "--clean", "--settings", settings})
+	runNotifyArgs([]string{"dscan", "notify", "--clean", "--settings", settings}, func() *history.Store { return nil })
 	if _, err := os.Stat(blob); err != nil {
 		t.Fatalf("scheduled clean deleted excluded content: %v", err)
 	}
