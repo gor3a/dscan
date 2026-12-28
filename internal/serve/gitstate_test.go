@@ -88,8 +88,10 @@ func TestGitStatesDirtyCleanAndNonRepo(t *testing.T) {
 func TestGitStatesGitAbsent(t *testing.T) {
 	o := stubOpts(func(context.Context, string) (string, error) { t.Fatal("must not run"); return "", nil })
 	o.lookPath = func(string) (string, error) { return "", exec.ErrNotFound }
-	if got := gitStates(context.Background(), []string{fakeRepo(t)}, o); len(got) != 0 {
-		t.Errorf("git absent -> no entries, got %+v", got)
+	repo, plain := fakeRepo(t), t.TempDir()
+	got := gitStates(context.Background(), []string{repo, plain}, o)
+	if len(got) != 1 || gitStateOf(got, repo) != "unknown" {
+		t.Errorf("git absent -> the repo is unknown and the plain folder has no entry, got %+v", got)
 	}
 }
 

@@ -71,7 +71,13 @@ export function CleanConfirmDialog({
       : plan.procsStatus === 'timedOut'
         ? 'Process list may be incomplete'
         : null
-  const gitNote = plan.done && !plan.gitReceived
+  const unknownCount = projects.filter((p) => plan.git[p.dir] === 'unknown').length
+  const gitNote =
+    plan.done && !plan.gitReceived
+      ? "Couldn't check git status"
+      : unknownCount > 0
+        ? `Couldn't check git status for ${plural(unknownCount, 'project')}`
+        : null
 
   if (failed || empty) {
     return (
@@ -129,7 +135,7 @@ export function CleanConfirmDialog({
         </div>
       )}
       {procsNote && <p className="mt-2 text-[12.5px] text-ink-soft">{procsNote}</p>}
-      {gitNote && <p className="mt-2 text-[12.5px] text-ink-soft">Couldn't check git status</p>}
+      {gitNote && <p className="mt-2 text-[12.5px] text-ink-soft">{gitNote}</p>}
 
       {plan.itemsReceived && (
         <ul className="mt-4 max-h-72 overflow-y-auto rounded-xl border border-line">
@@ -153,6 +159,11 @@ export function CleanConfirmDialog({
                 {plan.git[p.dir] === 'dirty' && (
                   <span className="ml-2 rounded-md bg-review-bg px-1.5 py-0.5 text-[10.5px] text-review">
                     uncommitted changes
+                  </span>
+                )}
+                {plan.git[p.dir] === 'unknown' && (
+                  <span className="ml-2 rounded-md bg-paper px-1.5 py-0.5 text-[10.5px] text-ink-soft">
+                    git not checked
                   </span>
                 )}
               </span>

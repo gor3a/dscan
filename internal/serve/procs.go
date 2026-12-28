@@ -102,6 +102,9 @@ func parseLsof(r io.Reader, targets []lsofTarget, self, parent int) []procInfo {
 			}
 			id, ok := matchTarget(val, targets)
 			if !ok {
+				id, ok = matchTarget(unescapeLsof(val), targets)
+			}
+			if !ok {
 				continue
 			}
 			kind := "open" // any non-cwd descriptor, including mmapped native addons
@@ -139,6 +142,36 @@ func parseLsof(r io.Reader, targets []lsofTarget, self, parent int) []procInfo {
 		return a.ItemID < b.ItemID
 	})
 	return out
+}
+
+// unescapeLsof undoes lsof's escaping of bytes it considers unprintable. In the C
+// locale (GUI apps on macOS usually have no LANG) that is every non-ASCII byte,
+// written as \xNN. A literal backslash is written twice. Control characters
+// written as ^X are left alone: they cannot be told from a literal "^X".
+func unescapeLsof(s string) string {
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+	simple := map[byte]byte{'\\': '\\', 'n': '\n', 't': '\t', 'r': '\r', 'b': '\b', 'f': '\f'}
+	out := make([]byte, 0, len(s))
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			if c, ok := simple[s[i+1]]; ok {
+				out = append(out, c)
+				i++
+				continue
+			}
+			if s[i+1] == 'x' && i+3 < len(s) {
+				if n, err := strconv.ParseUint(s[i+2:i+4], 16, 8); err == nil {
+					out = append(out, byte(n))
+					i += 3
+					continue
+				}
+			}
+		}
+		out = append(out, s[i])
+	}
+	return string(out)
 }
 
 // matchTarget returns the item whose path equals name or contains it, choosing

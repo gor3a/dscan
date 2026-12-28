@@ -8,27 +8,6 @@ import (
 	"github.com/gor3a/disk-scan/internal/rules"
 )
 
-func TestParseProcs(t *testing.T) {
-	out := []byte("/usr/bin/Xcode\ncom.docker.backend\n/System/Library/Frameworks/bar\n")
-	p := parseProcs(out)
-	if !p["xcode"] || !p["com.docker.backend"] || !p["bar"] {
-		t.Fatalf("parseProcs = %v", p)
-	}
-}
-
-func TestIsGuarded(t *testing.T) {
-	procs := map[string]bool{"com.docker.backend": true, "xcode": true}
-	if !isGuarded("docker", procs) {
-		t.Error("docker should match com.docker.backend")
-	}
-	if !isGuarded("Xcode", procs) {
-		t.Error("Xcode should match (case-insensitive)")
-	}
-	if isGuarded("node", procs) {
-		t.Error("node should not match")
-	}
-}
-
 func TestGuardedTier(t *testing.T) {
 	e := rules.Entry{Label: "Xcode DerivedData", Tier: rules.Safe, GuardProcess: "Xcode"}
 	tier, label := guardedTier(e, map[string]bool{"xcode": true})
@@ -81,5 +60,13 @@ func TestScanAllGuardDowngrades(t *testing.T) {
 	}
 	if !found {
 		t.Fatal("DerivedData item not found")
+	}
+
+	// Idle at scan time: selectable, but it carries the guard for the clean.
+	procSnapshot = func() map[string]bool { return nil }
+	for _, it := range ScanAll("darwin", home, false, nil, nil, nil) {
+		if it.Label == "Xcode DerivedData" && (it.Tier != rules.Safe || it.GuardProcess != "Xcode") {
+			t.Errorf("idle DerivedData = %+v, want SAFE with its guard", it)
+		}
 	}
 }

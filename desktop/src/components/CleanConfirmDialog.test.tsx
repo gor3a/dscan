@@ -195,6 +195,13 @@ describe('CleanConfirmDialog warnings', () => {
     expect(screen.getByText("Couldn't check git status")).toBeInTheDocument()
   })
 
+  it('says which projects git could not check, never passing them off as clean', () => {
+    setup(ready({ git: { '/r/alpha': 'unknown', '/r/beta': 'clean' } }))
+    expect(screen.getByText("Couldn't check git status for 1 project")).toBeInTheDocument()
+    expect(screen.getAllByText('git not checked')).toHaveLength(1)
+    expect(screen.queryByText(/uncommitted changes/)).not.toBeInTheDocument()
+  })
+
   it('never gates Delete on the warnings once the plan is done', () => {
     const { onConfirm } = setup(ready({ git: { '/r/alpha': 'dirty' }, procs }))
     const del = screen.getByRole('button', { name: /Delete permanently/ })
