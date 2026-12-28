@@ -1010,6 +1010,29 @@ func TestJSONCarriesTheExcludeWarnings(t *testing.T) {
 	}
 }
 
+// The document may be shown in a terminal, and JSON escapes neither DEL, C1 nor
+// bidirectional controls.
+func TestJSONExcludeWarningsArePrintable(t *testing.T) {
+	const hostile = "\x1b]0;pwn\x07\x7f\u009b\u202e"
+	c := newTestCLI(t)
+	settings := filepath.Join(c.home, "s"+hostile+".json")
+	if err := os.WriteFile(settings, []byte(`{"excludes":`), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if code := c.run([]string{"--json", "--settings", settings, "--exclude", "gone" + hostile}); code != exitOK {
+		t.Fatalf("code=%d stderr=%q", code, c.errOut.String())
+	}
+	got := c.jsonOut(t).Warnings
+	if len(got) != 2 {
+		t.Fatalf("warnings = %q", got)
+	}
+	for _, w := range got {
+		if w != printable(w) {
+			t.Errorf("raw control characters in %q", w)
+		}
+	}
+}
+
 // `dscan projects *` passes file names on as flags; the flag package prints an
 // unknown one as it is.
 func TestFlagErrorsArePrintable(t *testing.T) {

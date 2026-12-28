@@ -183,7 +183,7 @@ func (e *cliEnv) excludes(fs *flag.FlagSet, s scopeFlags, dir string, yes bool) 
 			return nil, "", nil, fmt.Errorf("excluded folders unknown, refusing to clean (fix the settings file or pass --no-settings): %w", err)
 		}
 		why := "excluded folders unknown, protected folders may be listed: " + err.Error()
-		warnings = append(warnings, why)
+		warnings = append(warnings, printable(why))
 		warning = printable("WARNING: " + why)
 		fmt.Fprintln(e.stderr, "dscan:", warning)
 	}
@@ -200,7 +200,7 @@ func (e *cliEnv) excludes(fs *flag.FlagSet, s scopeFlags, dir string, yes bool) 
 			if yes {
 				return nil, "", nil, err
 			}
-			warnings = append(warnings, err.Error())
+			warnings = append(warnings, printable(err.Error()))
 			fmt.Fprintln(e.stderr, printable("dscan: WARNING: "+err.Error()))
 		}
 	}
