@@ -281,8 +281,11 @@ applies to `dscan --yes`, the other scan commands and the checklist:
 - An item nothing could be removed from is an error, `<path>: still there after
   the delete (permission denied, in use or recreated)`. So is one whose leftovers
   cannot be read; nothing of it is counted as freed.
+- On projects, an artifact that was moved or replaced after the scan, or whose
+  folder was, is left alone and is an error, `<path>: changed since the scan`.
+  Scan again to clean it.
 
-Either error ends the run with status 1.
+Any of these errors ends the run with status 1.
 
 Exit codes:
 
