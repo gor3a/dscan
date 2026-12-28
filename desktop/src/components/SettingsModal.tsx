@@ -1,4 +1,6 @@
+import { useState } from 'react'
 import { X } from 'lucide-react'
+import { canExclude, ROOT_EXCLUDE_REFUSED } from '../lib/exclude'
 import { Modal } from './Modal'
 import type { Settings } from '../state'
 
@@ -11,6 +13,7 @@ export function SettingsModal({
   onChange: (s: Settings) => void
   onClose: () => void
 }) {
+  const [refused, setRefused] = useState(false)
   return (
     <Modal onClose={onClose}>
       <h2 className="font-display text-xl text-ink">Settings</h2>
@@ -71,13 +74,16 @@ export function SettingsModal({
       <button
         onClick={async () => {
           const dir = await window.dscan.pickFolder()
-          if (dir && !(settings.excludes ?? []).includes(dir))
+          if (!dir) return
+          setRefused(!canExclude(dir))
+          if (canExclude(dir) && !(settings.excludes ?? []).includes(dir))
             onChange({ ...settings, excludes: [...(settings.excludes ?? []), dir] })
         }}
         className="mt-2 rounded-lg border border-line px-3 py-1.5 text-[12.5px] font-semibold text-ink-soft hover:text-ink"
       >
         Add folder…
       </button>
+      {refused && <p className="mt-1 text-[12px] text-review">{ROOT_EXCLUDE_REFUSED}</p>}
 
       <div className="mt-6 text-[13px] font-semibold text-ink">Scheduled scan</div>
       <p className="mt-1 text-[12px] text-ink-soft">Run a background scan and notify you.</p>

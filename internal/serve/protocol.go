@@ -23,22 +23,23 @@ type ItemDTO struct {
 	Selectable bool     `json:"selectable"`
 	Modified   int64    `json:"modified,omitempty"`
 	Kind       string   `json:"kind,omitempty"`
+	Project    string   `json:"project,omitempty"` // projects tab: project root the artifact belongs to
 	Command    []string `json:"command,omitempty"`
 }
 
 // Request is a command from the GUI (main → sidecar stdin).
 type Request struct {
-	Cmd         string   `json:"cmd"`         // scan|map|clean|trash|cancel
-	Tab         string   `json:"tab"`         // cleanup|projects|map|apps: which tab the command targets
-	Kind        string   `json:"kind"`        // scan: "caches" (default) | "projects"
-	Root        string   `json:"root"`        // scan/map: folder to search
-	Path        string   `json:"path"`        // trash: path to move to Trash
-	Excludes    []string `json:"excludes"`    // scan/map: skip these path prefixes
-	System      bool     `json:"system"`      // scan: include system dirs
-	IDs         []string `json:"ids"`         // clean: which items
-	DryRun      bool     `json:"dryRun"`      // clean: preview only
-	KillLockers bool     `json:"killLockers"` // clean: SIGTERM processes holding the paths first
-	Paths       []string `json:"paths"`       // uninstall: paths to move to Trash
+	Cmd      string   `json:"cmd"`      // scan|map|clean|trash|cancel
+	Tab      string   `json:"tab"`      // cleanup|projects|map|apps: which tab the command targets
+	Kind     string   `json:"kind"`     // scan: "caches" (default) | "projects"
+	Root     string   `json:"root"`     // scan/map: folder to search
+	Path     string   `json:"path"`     // trash: path to move to Trash
+	Excludes []string `json:"excludes"` // any: the excluded folders, never scanned or deleted
+	System   bool     `json:"system"`   // scan: include system dirs
+	IDs      []string `json:"ids"`      // clean: which items
+	DryRun   bool     `json:"dryRun"`   // clean: preview only
+	Paths    []string `json:"paths"`    // uninstall: paths to move to Trash
+	PlanID   string   `json:"planId"`   // cleanPlan: client id echoed on every plan event
 }
 
 // Event is an outbound message (sidecar → main stdout). Only the fields
@@ -56,11 +57,42 @@ type Event struct {
 	Freed       int64         `json:"freed,omitempty"`
 	Trashed     int64         `json:"trashed,omitempty"`
 	Errors      []string      `json:"errors,omitempty"`
+	Failed      []string      `json:"failed,omitempty"` // cleanResult: ids not removed
 	Message     string        `json:"message,omitempty"`
 	Node        *engine.Node  `json:"node,omitempty"` // tree: disk-map root
 	App         *AppDTO       `json:"app,omitempty"`
 	Host        *hostInfo     `json:"host,omitempty"`
 	Leftovers   []leftoverDTO `json:"leftovers,omitempty"`
+	PlanID      string        `json:"planId,omitempty"`      // cleanPlan/cleanPlanDone: echoes Request.PlanID
+	Stage       string        `json:"stage,omitempty"`       // cleanPlan: "items" | "git" | "procs"
+	PlanItems   []planItem    `json:"planItems,omitempty"`   // cleanPlan items stage
+	Missing     int           `json:"missing,omitempty"`     // cleanPlan items stage: ids not previewed
+	Git         []gitState    `json:"git,omitempty"`         // cleanPlan git stage
+	Procs       []procInfo    `json:"procs,omitempty"`       // cleanPlan procs stage
+	Unavailable bool          `json:"unavailable,omitempty"` // cleanPlan procs stage: lsof could not run
+	TimedOut    bool          `json:"timedOut,omitempty"`    // cleanPlan procs stage: the budget expired
+}
+
+// planItem is one artifact in a cleanPlan preview.
+type planItem struct {
+	ID      string `json:"id"`
+	Path    string `json:"path"`
+	Bytes   int64  `json:"bytes"`
+	Project string `json:"project"`
+}
+
+// gitState is one project's git status in a cleanPlan git stage.
+type gitState struct {
+	Project string `json:"project"`
+	State   string `json:"state"` // dirty | clean | unknown
+}
+
+// procInfo is one process using files under a planned artifact.
+type procInfo struct {
+	PID    int    `json:"pid"`
+	Name   string `json:"name"`
+	FD     string `json:"fd"` // cwd | open
+	ItemID string `json:"itemId"`
 }
 
 type diskInfo struct {
@@ -146,6 +178,7 @@ func projectDTO(p engine.Project) ItemDTO {
 		Selectable: true,
 		Modified:   p.Modified,
 		Kind:       p.Kind,
+		Project:    p.Root,
 	}
 }
 

@@ -1,9 +1,9 @@
 # dscan
 
-[![CI](https://github.com/gor3a/disk-scan/actions/workflows/ci.yml/badge.svg)](https://github.com/gor3a/disk-scan/actions/workflows/ci.yml)
+[![CI](https://github.com/gor3a/dscan/actions/workflows/ci.yml/badge.svg)](https://github.com/gor3a/dscan/actions/workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Go Report Card](https://goreportcard.com/badge/github.com/gor3a/disk-scan)](https://goreportcard.com/report/github.com/gor3a/disk-scan)
-[![Latest release](https://img.shields.io/github/v/release/gor3a/disk-scan)](https://github.com/gor3a/disk-scan/releases/latest)
+[![Latest release](https://img.shields.io/github/v/release/gor3a/dscan)](https://github.com/gor3a/dscan/releases/latest)
 [![Support on Ko-fi](https://img.shields.io/badge/Support-Ko--fi-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/gor3a)
 
 Interactive disk scanner & cleaner for macOS and Linux — a friendly desktop app
@@ -20,11 +20,12 @@ selectable.
 ## Desktop app
 
 Download the latest `.dmg` (macOS), `.AppImage` or `.deb` (Linux) from the
-**[Releases page](https://github.com/gor3a/disk-scan/releases/latest)**.
+**[Releases page](https://github.com/gor3a/dscan/releases/latest)**.
 
 - **macOS**: signed with a Developer ID certificate and notarized by Apple —
   open the `.dmg`, drag dscan to Applications, and launch it normally (no
-  right-click / `xattr` workaround needed). Updates install automatically.
+  right-click / `xattr` workaround needed). When a new version is out, dscan
+  shows a banner that links to the download.
 - **Linux** (unsigned): `chmod +x dscan-*.AppImage` and run it, or install the
   `.deb`.
 
@@ -36,7 +37,8 @@ Highlights:
 - **Clean up** — caches & build output plus your largest files, grouped by safety
   tier; clean the pre-selected SAFE items in one click.
 - **Projects** — find and clear heavy build artifacts (`node_modules`, `.next`,
-  `target`, `__pycache__`, …) across a folder, grouped by kind.
+  `target`, `__pycache__`, …) across a folder, grouped by project (or by kind),
+  with search and bulk select.
 - **Toolchains** — prune old versions of developer toolchains (nvm Node, Android
   NDK & system-images, JetBrains IDEs, iOS simulator runtimes). dscan keeps the
   newest and any in-use version of each and offers the rest as reclaimable —
@@ -46,9 +48,12 @@ Highlights:
 - **Apps** (Apple Silicon) — audit installed apps by architecture, flag
   Intel-only apps that run under Rosetta, and uninstall an app together with its
   leftover support files in one step.
+- **Schedule** — put the machine to sleep, shut it down, restart it or wake it
+  on a timer: in 2 hours, at 23:00, or on a recurring day, with a grace period
+  you can abort.
 - **Exclude folders** — mark folders dscan should never scan or clean.
-- **Scheduled scans** — an optional background scan (daily/weekly) that notifies
-  you, with an opt-in auto-clean of SAFE caches.
+- **Scheduled scans** — in Settings: an optional background scan (daily or
+  weekly) that notifies you, with an opt-in auto-clean of SAFE caches.
 - **Dark mode** — System / Light / Dark, following your OS by default.
 - **Self-update** — Linux installs updates in the background; macOS notifies and
   links to the download.
@@ -57,11 +62,11 @@ Highlights:
 
 | Clean up | Projects |
 | :---: | :---: |
-| ![Clean up — caches & build output by safety tier](assets/dscan-cleanup.png) | ![Projects — heavy build artifacts grouped by kind](assets/dscan-projects.png) |
-| **Map** | **Apps** |
-| ![Map — visual disk-usage treemap](assets/dscan-map.png) | ![Apps — architecture audit on Apple Silicon](assets/dscan-apps.png) |
-| **Schedule** | |
-| ![Schedule — shutdown / sleep / restart / wake on a timer](assets/dscan-schedule.png) | |
+| ![Clean up — caches & build output by safety tier](assets/dscan-cleanup.png) | ![Projects — heavy build artifacts grouped by project](assets/dscan-projects.png) |
+| **Toolchains** | **Map** |
+| ![Toolchains — old versions of developer toolchains](assets/dscan-toolchains.png) | ![Map — visual disk-usage treemap](assets/dscan-map.png) |
+| **Apps** | **Schedule** |
+| ![Apps — architecture audit on Apple Silicon](assets/dscan-apps.png) | ![Schedule — shutdown / sleep / restart / wake on a timer](assets/dscan-schedule.png) |
 
 ## Command line
 
@@ -78,6 +83,12 @@ Keys (interactive): `↑/↓` move · `space` toggle · `enter` review · `enter
 
 `--yes` is for scripts/CI: it cleans only regenerable `SAFE` items and never
 touches `REVIEW`/`KEEP` data or runs tool-commands.
+
+Folders you excluded in the desktop app are honoured here too: dscan reads the
+app's `settings.json` when it exists. Use `--settings <path>` to point at a
+specific file (do this in cron jobs, which may not see the same environment),
+or `--no-settings` to ignore it. `--yes` refuses to clean if that file cannot
+be read.
 
 ## Install the CLI
 

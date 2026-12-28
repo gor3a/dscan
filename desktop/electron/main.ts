@@ -4,6 +4,7 @@ import {
   ipcMain,
   dialog,
   shell,
+  screen,
   Menu,
   type MenuItemConstructorOptions,
   type WebContents,
@@ -13,7 +14,7 @@ import { existsSync, writeFileSync } from 'node:fs'
 import { Sidecar } from './sidecar'
 import { createSplash } from './splash'
 import { Store } from './store'
-import { applySchedule, type Cadence } from './schedule'
+import { applySchedule, scheduleBlocked, stableSidecar, type Cadence } from './schedule'
 import { initUpdater } from './updater'
 import { CommandBridge } from './ps-bridge'
 import { Poller } from './ps-poller'
@@ -155,6 +156,13 @@ function createWindow() {
   // the scan has settled, then exits. Used to regenerate the README screenshot.
   if (process.env.DSCAN_SHOT) {
     win.webContents.once('did-finish-load', async () => {
+      // README images are always 2x. On a 1x display, double the window and
+      // zoom the page instead, which renders the same layout at 2x.
+      if (screen.getDisplayMatching(win!.getBounds()).scaleFactor < 2) {
+        const [w, h] = win!.getSize()
+        win!.setSize(w * 2, h * 2)
+        win!.webContents.setZoomFactor(2)
+      }
       await new Promise((r) => setTimeout(r, 3000))
       // Optionally switch to a named tab (e.g. DSCAN_SHOT_TAB=Projects) and let
       // its scan stream before capturing.
@@ -286,12 +294,23 @@ ipcMain.handle('dscan:uninstall', async () => {
 })
 
 const store = new Store(app.getPath('userData'))
+const settingsPath = () => join(app.getPath('userData'), 'settings.json')
 ipcMain.handle('dscan:getSettings', () => store.getSettings())
 ipcMain.handle('dscan:setSettings', (_e, partial) => store.setSettings(partial))
 ipcMain.handle('dscan:getHistory', () => store.getHistory())
 ipcMain.handle('dscan:addHistory', (_e, entry) => store.addHistory(entry))
-ipcMain.handle('dscan:setSchedule', (_e, opts: { cadence: Cadence; autoClean: boolean }) =>
-  applySchedule(opts.cadence, opts.autoClean, resolveSidecar()),
+ipcMain.handle(
+  'dscan:setSchedule',
+  (_e, opts: { cadence: Cadence; autoClean: boolean }) =>
+    scheduleBlocked(app.isPackaged) ??
+    applySchedule(
+      opts.cadence,
+      opts.autoClean,
+      process.platform === 'linux' && process.env.APPIMAGE && opts.cadence !== 'off'
+        ? stableSidecar(resolveSidecar(), join(app.getPath('userData'), 'bin'))
+        : resolveSidecar(),
+      settingsPath(),
+    ),
 )
 
 ipcMain.handle('dscan:pickFolder', async () => {
@@ -302,7 +321,9 @@ ipcMain.handle('dscan:pickFolder', async () => {
   return res.canceled || res.filePaths.length === 0 ? null : res.filePaths[0]
 })
 
-app.whenReady().then(createWindow)
+app.whenReady().then(() => {
+  createWindow()
+})
 app.on('window-all-closed', () => {
   sidecar?.stop()
   psPoller?.stop()

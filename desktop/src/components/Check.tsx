@@ -4,9 +4,11 @@ const CHECK = 'M3.5 7.5l2.5 2.5 5-6'
 
 export function Check({
   state,
+  label,
   onClick,
 }: {
   state: CheckState
+  label?: string
   onClick?: () => void
 }) {
   const base =
@@ -30,6 +32,7 @@ export function Check({
       onClick={onClick}
       aria-checked={state === 'on' ? 'true' : state === 'mixed' ? 'mixed' : 'false'}
       role="checkbox"
+      aria-label={label}
       className={`${base} ${
         filled
           ? 'bg-accent border-accent text-white shadow-[0_2px_6px_-2px_rgba(31,122,92,0.6)]'

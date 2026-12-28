@@ -80,7 +80,7 @@ func TestToDTO(t *testing.T) {
 
 func TestToolchainDTO(t *testing.T) {
 	it := rules.Item{
-		Path: "/Users/me/Library/Android/sdk/ndk/25.1.8937393",
+		Path:  "/Users/me/Library/Android/sdk/ndk/25.1.8937393",
 		Label: "25.1.8937393", Bytes: 2000000000,
 		Category: rules.Toolchains, Tier: rules.Review, Method: rules.Trash, Source: rules.Heuristic,
 	}

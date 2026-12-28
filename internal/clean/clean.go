@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"syscall"
 
+	"github.com/gor3a/disk-scan/internal/procs"
 	"github.com/gor3a/disk-scan/internal/rules"
 )
 
@@ -33,6 +34,18 @@ type Result struct {
 	FreedBytes int64
 }
 
+// procSnapshot is a seam: tests override it to inject a fake process set.
+var procSnapshot = procs.Snapshot
+
+// guardErr refuses an item whose guard process is running now. The scan locks
+// such items too, but the program may have been started since.
+func guardErr(it rules.Item) error {
+	if it.GuardProcess != "" && procs.Matches(it.GuardProcess, procSnapshot()) {
+		return fmt.Errorf("skipped: %s is running", it.GuardProcess)
+	}
+	return nil
+}
+
 // Run cleans the given items per their effective method.
 func Run(items []rules.Item, opt Options) Result {
 	var res Result
@@ -42,8 +55,8 @@ func Run(items []rules.Item, opt Options) Result {
 			continue
 		}
 		method := it.EffectiveMethod()
-		act := Action{Item: it, Method: method}
-		if !opt.DryRun {
+		act := Action{Item: it, Method: method, Err: guardErr(it)}
+		if !opt.DryRun && act.Err == nil {
 			act.Err = perform(it, method)
 			if act.Err == nil {
 				res.FreedBytes += it.Bytes
@@ -226,6 +239,9 @@ func (r Result) FreedBytesOrPlanned(dry bool) int64 {
 	}
 	var total int64
 	for _, a := range r.Actions {
+		if a.Err != nil {
+			continue
+		}
 		total += a.Item.Bytes
 	}
 	return total

@@ -5,10 +5,10 @@
   "description": "Interactive disk scanner & cleaner for macOS and Linux",
   "author": "gor3a",
   "license": "MIT",
-  "homepage": "https://github.com/gor3a/disk-scan",
+  "homepage": "https://github.com/gor3a/dscan",
   "repository": {
     "type": "git",
-    "url": "https://github.com/gor3a/disk-scan.git"
+    "url": "https://github.com/gor3a/dscan.git"
   },
   "private": true,
   "main": "dist-electron/main.js",
@@ -27,7 +27,7 @@
     "@types/react-dom": "^18.3.0",
     "@vitejs/plugin-react": "^4.3.0",
     "autoprefixer": "^10.4.0",
-    "electron": "^31.0.0",
+    "electron": "^43.7.8",
     "electron-builder": "^24.0.0",
     "jsdom": "^24.0.0",
     "postcss": "^8.4.0",

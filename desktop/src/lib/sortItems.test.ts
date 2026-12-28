@@ -24,6 +24,10 @@ describe('sortItems', () => {
   it('sorts least-recently-used first by oldest', () => {
     expect(sortItems(items, 'oldest').map((i) => i.id)).toEqual(['a', 'c', 'b'])
   })
+  it('puts unknown age (0 or undefined) last for oldest', () => {
+    const mixed = [it1('u', 1, undefined), it1('z', 1, 0), it1('n', 1, 50), it1('o', 1, 5)]
+    expect(sortItems(mixed, 'oldest').map((i) => i.id).slice(0, 2)).toEqual(['o', 'n'])
+  })
   it('sorts A→Z by name', () => {
     expect(sortItems(items, 'name').map((i) => i.id)).toEqual(['a', 'b', 'c'])
   })

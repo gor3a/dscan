@@ -39,6 +39,8 @@ func TestUninstallTrashesPaths(t *testing.T) {
 	if err := os.WriteFile(f2, []byte("there"), 0o644); err != nil {
 		t.Fatal(err)
 	}
+	trash := t.TempDir()
+	t.Setenv("DSCAN_TRASH_DIR", trash) // never the real Trash
 	evs := runOne(t, home, Request{Cmd: "uninstall", Paths: []string{f1, f2}})
 	var done *Event
 	for i := range evs {
@@ -54,6 +56,9 @@ func TestUninstallTrashesPaths(t *testing.T) {
 	}
 	if _, err := os.Stat(f1); !os.IsNotExist(err) {
 		t.Error("f1 not trashed")
+	}
+	if _, err := os.Stat(filepath.Join(trash, "a.txt")); err != nil {
+		t.Errorf("f1 should be in the redirected trash: %v", err)
 	}
 }
 
@@ -238,7 +243,8 @@ func TestServeScanProjects(t *testing.T) {
 
 	var sawProjItem, sawProjPhase, sawDone bool
 	for _, e := range decodeEvents(t, out.String()) {
-		if e.Event == "item" && e.Item != nil && e.Item.Category == "Projects" && e.Item.Modified > 0 {
+		if e.Event == "item" && e.Item != nil && e.Item.Category == "Projects" && e.Item.Modified > 0 &&
+			e.Item.Project == filepath.Join(root, "proj") {
 			sawProjItem = true
 		}
 		if e.Event == "progress" && e.Phase == "projects" {
@@ -250,39 +256,6 @@ func TestServeScanProjects(t *testing.T) {
 	}
 	if !sawProjItem || !sawProjPhase || !sawDone {
 		t.Fatalf("item=%v phase=%v done=%v", sawProjItem, sawProjPhase, sawDone)
-	}
-}
-
-func TestServeCleanKillLockersRunsCleanly(t *testing.T) {
-	home := t.TempDir()
-	root := t.TempDir()
-	proj := filepath.Join(root, "app", "node_modules", "x")
-	if err := os.MkdirAll(proj, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(proj, "f"), make([]byte, 2048), 0o644); err != nil {
-		t.Fatal(err)
-	}
-	nm := filepath.Join(root, "app", "node_modules")
-
-	// killLockers runs lsof/SIGTERM before the (already-tested) clean. This
-	// asserts that path doesn't panic and still emits a cleanResult. (Whether
-	// the item is in byID yet is racy by design — mid-scan clean.)
-	var out strings.Builder
-	in := strings.NewReader(
-		`{"cmd":"scan","kind":"projects","root":"` + root + `"}` + "\n" +
-			`{"cmd":"clean","ids":["` + nm + `"],"killLockers":true}` + "\n")
-	if err := Run(in, &out, "darwin", home); err != nil {
-		t.Fatal(err)
-	}
-	var sawResult bool
-	for _, e := range decodeEvents(t, out.String()) {
-		if e.Event == "cleanResult" {
-			sawResult = true
-		}
-	}
-	if !sawResult {
-		t.Error("expected a cleanResult even with killLockers")
 	}
 }
 
@@ -363,7 +336,7 @@ func TestServeCleanDryRunRemovesNothing(t *testing.T) {
 	cacheID := filepath.Join(home, ".cache")
 	in := strings.NewReader(
 		`{"cmd":"scan"}` + "\n" +
-			`{"cmd":"clean","ids":["` + cacheID + `"],"dryRun":true}` + "\n")
+			`{"cmd":"clean","tab":"cleanup","ids":["` + cacheID + `"],"dryRun":true}` + "\n")
 	if err := Run(in, &out, "linux", home); err != nil {
 		t.Fatal(err)
 	}

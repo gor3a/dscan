@@ -15,6 +15,13 @@ export interface Leftover {
   bytes: number
 }
 
+export interface PlanItem {
+  id: string
+  path: string
+  bytes: number
+  project: string // project root dir the artifact belongs to
+}
+
 export type Tier = 'SAFE' | 'REVIEW' | 'KEEP'
 export type Method = 'remove' | 'trash' | 'command'
 
@@ -28,8 +35,10 @@ export interface ItemDTO {
   method: Method
   source: 'catalog' | 'heuristic'
   selectable: boolean
+  note?: string // renderer-only: why a row is protected, shown in the row
   modified?: number // unix secs, projects only
   kind?: string // project artifact kind (node_modules, .next, target, …)
+  project?: string // project root dir (projects tab only)
   command?: string[]
 }
 
@@ -51,6 +60,20 @@ export interface TreeNode {
 // every scan/clean event so two concurrent scans never cross-contaminate.
 export type EventTab = 'cleanup' | 'projects' | 'map' | 'apps' | 'toolchains'
 
+export type GitState = 'dirty' | 'clean' | 'unknown'
+
+export interface PlanGit {
+  project: string
+  state: GitState
+}
+
+export interface PlanProc {
+  pid: number
+  name: string
+  fd: 'cwd' | 'open'
+  itemId: string // the plan item (artifact id) whose files the process is using
+}
+
 export type DscanEvent =
   | { event: 'disk'; tab?: EventTab; disk: Disk }
   | { event: 'item'; tab?: EventTab; item: ItemDTO }
@@ -58,7 +81,20 @@ export type DscanEvent =
   | { event: 'progress'; tab?: EventTab; scanned?: number; phase?: string; bytes?: number; path?: string }
   | { event: 'scanDone'; tab?: EventTab; reclaimable?: number }
   | { event: 'tree'; tab?: EventTab; path?: string; node: TreeNode | null }
-  | { event: 'cleanResult'; tab?: EventTab; freed?: number; trashed?: number; errors?: string[] }
+  | { event: 'cleanResult'; tab?: EventTab; freed?: number; trashed?: number; errors?: string[]; failed?: string[] }
+  | {
+      event: 'cleanPlan'
+      tab?: EventTab
+      planId: string
+      stage: 'items' | 'git' | 'procs'
+      planItems?: PlanItem[]
+      missing?: number
+      git?: PlanGit[]
+      procs?: PlanProc[]
+      unavailable?: boolean
+      timedOut?: boolean
+    }
+  | { event: 'cleanPlanDone'; tab?: EventTab; planId: string }
   | { event: 'error'; message: string }
   | { event: 'host'; tab?: EventTab; host: { arch: 'appleSilicon' | 'other' } }
   | { event: 'app'; tab?: EventTab; app: AppDTO }
@@ -67,12 +103,13 @@ export type DscanEvent =
 export type Request =
   | { cmd: 'scan'; kind?: 'caches' | 'projects' | 'toolchains'; root?: string; system?: boolean; excludes?: string[] }
   | { cmd: 'map'; root?: string; excludes?: string[] }
-  | { cmd: 'clean'; tab?: EventTab; ids: string[]; dryRun?: boolean; killLockers?: boolean }
-  | { cmd: 'trash'; tab?: EventTab; path: string }
+  | { cmd: 'clean'; tab: EventTab; ids: string[]; dryRun?: boolean; excludes?: string[] }
+  | { cmd: 'cleanPlan'; tab: EventTab; ids: string[]; planId: string }
+  | { cmd: 'trash'; tab?: EventTab; path: string; excludes?: string[] }
   | { cmd: 'cancel'; tab?: EventTab }
   | { cmd: 'apps' }
-  | { cmd: 'appLeftovers'; path: string }
-  | { cmd: 'uninstall'; tab?: EventTab; paths: string[] }
+  | { cmd: 'appLeftovers'; path: string; excludes?: string[] }
+  | { cmd: 'uninstall'; tab?: EventTab; paths: string[]; excludes?: string[] }
 
 export function parseEvent(line: string): DscanEvent {
   return JSON.parse(line) as DscanEvent

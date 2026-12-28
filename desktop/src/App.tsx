@@ -1,11 +1,15 @@
-import { useEffect, useReducer, useRef, useState } from 'react'
+import { useEffect, useMemo, useReducer, useRef, useState } from 'react'
 import { reduce, initialState, activeTab, type Tab, type Settings, type CleanResult } from './state'
-import { toggle, toggleGroup, selectedIds, selectedTotal, defaultSelection } from './lib/selection'
-import { staleSelection } from './lib/projects'
+import { toggle, toggleGroup, selectedTotal, defaultSelection } from './lib/selection'
+import { staleSelection, hiddenSelectedIds } from './lib/projects'
+import { cleanableIds, pruneSelection } from './lib/projectSelection'
+import type { ProjectsLayout } from './lib/projects'
+import type { SortBy } from './lib/sortItems'
 import { resolveTheme } from './lib/theme'
-import { isExcluded, excludeTargetFor } from './lib/exclude'
+import { applyExcludes, excludeTargetFor, canExclude, ROOT_EXCLUDE_REFUSED } from './lib/exclude'
 import { humanBytes } from './lib/format'
 import { HeroBar } from './components/HeroBar'
+import { CleanConfirmDialog } from './components/CleanConfirmDialog'
 import { Group } from './components/Group'
 import { Tabs } from './components/Tabs'
 import { RescanButton } from './components/RescanButton'
@@ -68,6 +72,17 @@ declare global {
 
 const nowSecs = () => Math.floor(Date.now() / 1000)
 
+// The main process's reason, without Electron's IPC wrapper around it.
+const settingsFailure = (what: string, e: unknown) => {
+  const why = String((e as Error)?.message ?? e).replace(/^Error invoking remote method '[^']*': (Error: )?/, '')
+  // Only a file that cannot be read is the user's to fix. A failed write
+  // (disk full) leaves a good file that must not be removed.
+  const advice = why.startsWith('Could not read the settings file ')
+    ? ' Fix or remove that file, then reopen dscan. Removing it resets your settings, including excluded folders.'
+    : ''
+  return `${what} ${why}.${advice}`
+}
+
 export default function App() {
   const [s, dispatch] = useReducer(reduce, undefined, initialState)
   const projectsRoot = useRef('~')
@@ -77,9 +92,14 @@ export default function App() {
   const startedMap = useRef(false)
   const startedToolchains = useRef(false)
   const pendingCount = useRef(0)
+  const planSeq = useRef(0)
   const lastResult = useRef<CleanResult | undefined>(undefined)
   // Auto-selection follows incoming items until the user manually toggles.
   const touched = useRef<Record<Tab, boolean>>({ cleanup: false, projects: false, toolchains: false, map: false, apps: false, schedule: false })
+  // Clean up rows the user had unticked, kept across a rescan they did not ask
+  // for, so the default selection cannot tick them again.
+  const unticked = useRef(new Set<string>())
+  const [settingsError, setSettingsError] = useState('')
   const [trashTarget, setTrashTarget] = useState<TreeNode | null>(null)
 
   const [menuOpen, setMenuOpen] = useState(false)
@@ -87,6 +107,8 @@ export default function App() {
   const [platform, setPlatform] = useState('')
   const [update, setUpdate] = useState<UpdateStatus>({ state: 'none' })
   const [stats, setStats] = useState({ total: 0, cleans: 0 })
+  const [projectsFilter, setProjectsFilter] = useState('')
+  const [settingsLoaded, setSettingsLoaded] = useState(false)
 
   useEffect(() => window.dscan.onEvent((e) => dispatch({ type: 'event', event: e })), [])
 
@@ -96,10 +118,16 @@ export default function App() {
       setVersion(i.version)
       setPlatform(i.platform)
     })
-    window.dscan.getSettings().then((set) => {
-      dispatch({ type: 'setSettings', settings: set })
-      if (set.lastProjectRoot) projectsRoot.current = set.lastProjectRoot
-    })
+    window.dscan.getSettings().then(
+      (set) => {
+        if (set.lastProjectRoot) projectsRoot.current = set.lastProjectRoot
+        dispatch({ type: 'setSettings', settings: set })
+        setSettingsLoaded(true)
+      },
+      // settingsLoaded stays false: scanning would ignore the excludes, saving
+      // would write defaults and the schedule effect would remove the saved job.
+      (e) => setSettingsError(settingsFailure('Could not load your settings, so nothing was scanned.', e)),
+    )
     window.dscan
       .getHistory()
       .then((h) => setStats({ total: h.reduce((n, e) => n + e.freed + e.trashed, 0), cleans: h.length }))
@@ -123,49 +151,70 @@ export default function App() {
   // On macOS, run the apps scan once on mount to learn the host arch (drives
   // Apps-tab visibility) and pre-populate the list for when the tab is opened.
   useEffect(() => {
-    if (platform === 'darwin' && !startedApps.current) {
+    if (platform === 'darwin' && settingsLoaded && !startedApps.current) {
       startedApps.current = true
       scanApps()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [platform])
+  }, [platform, settingsLoaded])
 
   // (Re)apply the OS scheduled-scan job when the schedule settings change.
+  // Not before settings load: the initial 'off' would remove the saved job.
   useEffect(() => {
+    if (!settingsLoaded) return
     window.dscan.setSchedule({
       cadence: s.settings.schedule ?? 'off',
       autoClean: s.settings.scheduleAutoClean ?? false,
     })
-  }, [s.settings.schedule, s.settings.scheduleAutoClean])
+  }, [settingsLoaded, s.settings.schedule, s.settings.scheduleAutoClean])
 
-  const excludes = s.settings.excludes ?? []
+  const excludes = useMemo(() => s.settings.excludes ?? [], [s.settings.excludes])
+
+  // Nothing is saved or scanned until the settings are in: the excludes are not
+  // known yet, or never will be if they could not be loaded.
+  const saveSettings = (partial: Partial<Settings>) => {
+    if (!settingsLoaded) return
+    window.dscan
+      .setSettings(partial)
+      .catch((e) => setSettingsError(settingsFailure('Could not save your settings.', e)))
+  }
 
   const scanCleanup = () => {
+    if (!settingsLoaded) return
     touched.current.cleanup = false
     dispatch({ type: 'startScan', tab: 'cleanup' })
     window.dscan.send({ cmd: 'scan', kind: 'caches', excludes })
   }
   const scanProjects = (root: string) => {
+    if (!settingsLoaded) return
     touched.current.projects = false
     projectsRoot.current = root
     dispatch({ type: 'startScan', tab: 'projects' })
     window.dscan.send({ cmd: 'scan', kind: 'projects', root: root === '~' ? '' : root, excludes })
   }
-  const scanMap = (root: string) => {
+  const scanMap = (root: string, ex = excludes) => {
+    if (!settingsLoaded) return
     mapRoot.current = root
     dispatch({ type: 'startScan', tab: 'map' })
-    window.dscan.send({ cmd: 'map', root: root === '~' ? '' : root, excludes })
+    window.dscan.send({ cmd: 'map', root: root === '~' ? '' : root, excludes: ex })
   }
   const scanToolchains = () => {
+    if (!settingsLoaded) return
     touched.current.toolchains = false
     dispatch({ type: 'startScan', tab: 'toolchains' })
-    window.dscan.send({ cmd: 'scan', kind: 'toolchains' })
+    window.dscan.send({ cmd: 'scan', kind: 'toolchains', excludes })
   }
 
   const startedApps = useRef(false)
   const scanApps = () => {
+    if (!settingsLoaded) return
     dispatch({ type: 'startScan', tab: 'apps' })
     window.dscan.send({ cmd: 'apps' })
+  }
+
+  // Saving from the modal before the settings are in would write the defaults.
+  const openSettings = () => {
+    if (settingsLoaded) dispatch({ type: 'openModal', modal: 'settings' })
   }
 
   const showApps = platform === 'darwin' && s.apps.hostAppleSilicon
@@ -178,8 +227,10 @@ export default function App() {
           ? false
           : activeTab(s).scanning
   const reloadCurrent = () => {
-    if (s.tab === 'cleanup') scanCleanup()
-    else if (s.tab === 'projects') scanProjects(projectsRoot.current)
+    if (s.tab === 'cleanup') {
+      unticked.current.clear()
+      scanCleanup()
+    } else if (s.tab === 'projects') scanProjects(projectsRoot.current)
     else if (s.tab === 'toolchains') scanToolchains()
     else if (s.tab === 'map') scanMap(mapRoot.current)
     else if (s.tab === 'apps') scanApps()
@@ -200,7 +251,7 @@ export default function App() {
         reloadCurrent()
       } else if (mod && e.key === ',') {
         e.preventDefault()
-        dispatch({ type: 'openModal', modal: 'settings' })
+        openSettings()
       } else if (mod && /^[1-9]$/.test(e.key)) {
         const target = tabs[Number(e.key) - 1]
         if (target) {
@@ -214,16 +265,18 @@ export default function App() {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.tab, currentScanning, showApps, s.modal])
+  }, [s.tab, currentScanning, showApps, s.modal, excludes, settingsLoaded])
 
+  // Scans wait for the settings: one sent earlier would carry no excludes.
   useEffect(() => {
-    if (startedCleanup.current) return
+    if (!settingsLoaded || startedCleanup.current) return
     startedCleanup.current = true
     scanCleanup()
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
+  }, [settingsLoaded])
 
   useEffect(() => {
+    if (!settingsLoaded) return
     if (s.tab === 'projects' && !startedProjects.current) {
       startedProjects.current = true
       scanProjects(projectsRoot.current)
@@ -237,30 +290,95 @@ export default function App() {
       scanToolchains()
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [s.tab])
+  }, [s.tab, settingsLoaded])
 
   const t = activeTab(s)
-  const items = t.items.filter((i) => !isExcluded(i.path, excludes))
+  const items = useMemo(
+    () => applyExcludes(t.items, excludes),
+    [t.items, excludes],
+  )
+  // Dialog markers follow the Projects slice, not the active tab (the dialog is global).
+  const hiddenIds = useMemo(
+    () =>
+      hiddenSelectedIds(
+        applyExcludes(s.projects.items, excludes),
+        s.projects.selection,
+        projectsFilter,
+        projectsRoot.current,
+      ),
+    [s.projects.items, s.projects.selection, excludes, projectsFilter],
+  )
+  // The plan ids are frozen; an exclude made while it is open would still be
+  // deleted. Close the plan on any real change of the excludes array.
+  const prevExcludes = useRef(excludes)
+  useEffect(() => {
+    if (prevExcludes.current === excludes) return
+    const removed = prevExcludes.current.some((e) => !excludes.includes(e))
+    prevExcludes.current = excludes
+    if (s.cleanPlan) dispatch({ type: 'closePlan' })
+    // Cached rows were scanned around the old excludes: without a rescan an
+    // unprotected folder stays locked and hidden ones stay missing.
+    if (removed) {
+      for (const id of defaultSelection(s.cleanup.items)) {
+        if (s.cleanup.selection.has(id)) unticked.current.delete(id)
+        else if (touched.current.cleanup) unticked.current.add(id)
+      }
+      scanCleanup()
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [excludes])
   const setSelection = (sel: Set<string>) => dispatch({ type: 'setSelection', selection: sel })
   const onToggle = (id: string) => {
     touched.current[s.tab] = true
-    setSelection(toggle(t.selection, id, t.items))
+    setSelection(toggle(t.selection, id, items))
   }
   const onToggleGroup = (tier: Tier) => {
     touched.current[s.tab] = true
-    setSelection(toggleGroup(t.selection, t.items, tier))
+    setSelection(toggleGroup(t.selection, items, tier))
   }
+
+  // Bulk selection from ProjectsView (card / select all / none / stale / kind group).
+  const onSelect = (sel: Set<string>) => {
+    touched.current.projects = true
+    setSelection(sel)
+  }
+  const setProjectsPref = (partial: { projectsView?: ProjectsLayout; projectsSort?: SortBy }) => {
+    dispatch({ type: 'setSettings', settings: { ...s.settings, ...partial } })
+    saveSettings(partial)
+  }
+
+  // Excluded or vanished items must never stay selected: drop their ids whenever
+  // the visible items change on the Projects tab. (Does not mark the tab touched.)
+  useEffect(() => {
+    if (s.tab !== 'projects') return
+    const pruned = pruneSelection(t.selection, items)
+    if (pruned !== t.selection) setSelection(pruned)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [s.tab, items])
+
+  // A row that just became protected loses its selection, so removing the
+  // exclude later does not silently bring it back.
+  useEffect(() => {
+    const locked = items.filter((i) => i.note && t.selection.has(i.id))
+    if (locked.length === 0) return
+    const next = new Set(t.selection)
+    for (const i of locked) next.delete(i.id)
+    setSelection(next)
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [items, t.selection])
 
   // Re-derive the default selection as items stream in / the threshold changes,
   // until the user manually toggles this tab.
   useEffect(() => {
     if (s.tab === 'map' || s.tab === 'apps' || s.tab === 'schedule' || touched.current[s.tab] || items.length === 0)
       return
-    setSelection(
-      s.tab === 'projects'
-        ? staleSelection(items, nowSecs(), s.settings.staleDays)
-        : defaultSelection(items),
-    )
+    if (s.tab === 'projects') {
+      setSelection(staleSelection(items, nowSecs(), s.settings.staleDays))
+      return
+    }
+    const next = defaultSelection(items)
+    if (s.tab === 'cleanup') for (const id of unticked.current) next.delete(id)
+    setSelection(next)
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.tab, items.length, s.settings.staleDays])
 
@@ -286,47 +404,69 @@ export default function App() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [s.result])
 
+  // Non-Projects tabs keep the one-click flow. Projects goes through the plan
+  // dialog: openCleanPlan -> CleanConfirmDialog -> confirmProjectsClean.
   const doClean = () => {
-    const ids = selectedIds(t.selection)
+    // Only rows still visible: an exclude may have hidden a selected row.
+    const ids = cleanableIds(t.selection, items)
     pendingCount.current = ids.length
     dispatch({ type: 'startClean', ids })
-    window.dscan.send({ cmd: 'clean', ids, killLockers: s.tab === 'projects', tab: s.tab as EventTab })
+    window.dscan.send({ cmd: 'clean', ids, tab: s.tab as EventTab, excludes })
+  }
+  const openCleanPlan = () => {
+    const ids = cleanableIds(t.selection, items)
+    const planId = `plan-${Date.now().toString(36)}-${++planSeq.current}`
+    dispatch({ type: 'openPlan', planId, ids })
+    window.dscan.send({ cmd: 'cleanPlan', tab: 'projects', ids, planId })
+  }
+  // Deletes exactly the ids the user was shown (frozen in the plan), not the
+  // live selection.
+  const confirmProjectsClean = (ids: string[]) => {
+    dispatch({ type: 'closePlan' })
+    pendingCount.current = ids.length
+    dispatch({ type: 'startClean', ids })
+    window.dscan.send({ cmd: 'clean', ids, tab: 'projects', excludes })
   }
   const onChangeFolder = async () => {
+    if (!settingsLoaded) return
     const dir = await window.dscan.pickFolder()
     if (dir) {
       scanProjects(dir)
-      window.dscan.setSettings({ lastProjectRoot: dir })
+      saveSettings({ lastProjectRoot: dir })
     }
   }
   const onExclude = (item: ItemDTO) => {
-    const next = [...excludes, excludeTargetFor(item)]
+    const target = excludeTargetFor(item)
+    // A row directly under the disk root has the root as its folder.
+    if (!canExclude(target)) return setSettingsError(ROOT_EXCLUDE_REFUSED)
+    const next = [...excludes, target]
     dispatch({ type: 'setSettings', settings: { ...s.settings, excludes: next } })
-    window.dscan.setSettings({ excludes: next })
+    saveSettings({ excludes: next })
   }
   const onMapExclude = (path: string) => {
     const next = [...excludes, path]
     dispatch({ type: 'setSettings', settings: { ...s.settings, excludes: next } })
-    window.dscan.setSettings({ excludes: next })
-    scanMap(mapRoot.current)
+    saveSettings({ excludes: next })
+    scanMap(mapRoot.current, next)
   }
   const onMapChangeFolder = async () => {
+    if (!settingsLoaded) return
     const dir = await window.dscan.pickFolder()
     if (dir) {
       scanMap(dir)
-      window.dscan.setSettings({ lastProjectRoot: dir })
+      saveSettings({ lastProjectRoot: dir })
     }
   }
   const confirmTrash = () => {
-    if (trashTarget) window.dscan.send({ cmd: 'trash', path: trashTarget.path, tab: s.tab as EventTab })
+    if (trashTarget) window.dscan.send({ cmd: 'trash', path: trashTarget.path, tab: s.tab as EventTab, excludes })
     setTrashTarget(null)
   }
 
-  const onRequestLeftovers = (path: string) => window.dscan.send({ cmd: 'appLeftovers', path })
+  const onRequestLeftovers = (path: string) => window.dscan.send({ cmd: 'appLeftovers', path, excludes })
   const onUninstallApp = (paths: string[]) => {
     pendingCount.current = 1
     dispatch({ type: 'startClean', ids: [paths[0]] }) // the app bundle's id is its path
-    window.dscan.send({ cmd: 'uninstall', paths, tab: 'apps' })
+    window.dscan.send({ cmd: 'uninstall', paths, tab: 'apps', excludes })
   }
 
   const closeModal = () => dispatch({ type: 'openModal', modal: null })
@@ -350,7 +490,7 @@ export default function App() {
           }}
           onSettings={() => {
             setMenuOpen(false)
-            dispatch({ type: 'openModal', modal: 'settings' })
+            openSettings()
           }}
           onAbout={() => {
             setMenuOpen(false)
@@ -373,7 +513,12 @@ export default function App() {
       </div>
 
       {s.tab !== 'map' && s.tab !== 'apps' && s.tab !== 'schedule' && (
-        <HeroBar reclaimable={selectedTotal(items, t.selection)} disk={t.disk} onClean={doClean} />
+        <HeroBar
+          reclaimable={selectedTotal(items, t.selection)}
+          disk={t.disk}
+          onClean={s.tab === 'projects' ? openCleanPlan : doClean}
+          busy={!settingsLoaded || s.pendingCleanIds.length > 0 || s.cleanPlan !== null}
+        />
       )}
       <ScanLine
         scanning={
@@ -406,8 +551,16 @@ export default function App() {
           selection={t.selection}
           root={projectsRoot.current}
           nowSecs={nowSecs()}
+          staleDays={s.settings.staleDays}
+          view={s.settings.projectsView ?? 'project'}
+          sort={s.settings.projectsSort ?? 'size'}
+          filter={projectsFilter}
           onToggle={onToggle}
+          onSelect={onSelect}
+          onViewChange={(v) => setProjectsPref({ projectsView: v })}
+          onSortChange={(by) => setProjectsPref({ projectsSort: by })}
           onChangeFolder={onChangeFolder}
+          onFilterChange={setProjectsFilter}
           onExclude={onExclude}
         />
       ) : s.tab === 'map' ? (
@@ -421,6 +574,7 @@ export default function App() {
           onChangeFolder={onMapChangeFolder}
           onReveal={(p) => window.dscan.reveal(p)}
           onExclude={onMapExclude}
+          excludes={excludes}
           onTrash={(node) => setTrashTarget(node)}
         />
       ) : s.tab === 'apps' ? (
@@ -439,11 +593,17 @@ export default function App() {
         <ScheduleView />
       )}
 
+      {settingsError && (
+        <div role="alert" className="break-words border-t border-line bg-surface px-5 py-2 text-[12.5px] text-review">
+          {settingsError}
+        </div>
+      )}
+
       {s.result && (
         <div className="flex items-center gap-3 border-t border-line bg-surface px-5 py-2 text-[12.5px] text-safe">
           <span>
             Reclaimed {humanBytes(s.result.freed + s.result.trashed)}
-            {s.result.errors.length > 0 && ` · ${s.result.errors.length} skipped`}
+            {s.result.errors.length > 0 && ` · ${s.result.errors.length} skipped: ${s.result.errors[0]}`}
           </span>
           <span className="text-ink-soft">— enjoying dscan?</span>
           <span className="ml-auto">
@@ -478,13 +638,22 @@ export default function App() {
           settings={s.settings}
           onChange={(set: Settings) => {
             dispatch({ type: 'setSettings', settings: set })
-            window.dscan.setSettings(set)
+            saveSettings(set)
           }}
           onClose={closeModal}
         />
       )}
       {s.modal === 'uninstall' && <UninstallModal onClose={closeModal} />}
 
+      {s.cleanPlan && (
+        <CleanConfirmDialog
+          key={s.cleanPlan.planId}
+          plan={s.cleanPlan}
+          hiddenIds={hiddenIds}
+          onCancel={() => dispatch({ type: 'closePlan' })}
+          onConfirm={confirmProjectsClean}
+        />
+      )}
       {trashTarget && (
         <Modal onClose={() => setTrashTarget(null)}>
           <h2 className="font-display text-xl text-ink">Move to Trash?</h2>

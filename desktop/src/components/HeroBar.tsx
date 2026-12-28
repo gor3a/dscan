@@ -40,10 +40,12 @@ export function HeroBar({
   reclaimable,
   disk,
   onClean,
+  busy,
 }: {
   reclaimable: number
   disk?: Disk
   onClean: () => void
+  busy?: boolean
 }) {
   const usedPct = disk ? (disk.used / disk.total) * 100 : 0
   const reclaimPct = disk && disk.total ? (reclaimable / disk.total) * 100 : 0
@@ -76,7 +78,7 @@ export function HeroBar({
 
       <button
         onClick={onClean}
-        disabled={empty}
+        disabled={empty || busy}
         className="group ml-auto shrink-0 rounded-2xl bg-accent px-6 py-3.5 font-semibold text-white shadow-[0_10px_24px_-10px_rgba(31,122,92,0.8)] transition-all hover:bg-accent-deep hover:-translate-y-0.5 active:translate-y-0 disabled:opacity-40 disabled:shadow-none disabled:hover:translate-y-0"
       >
         Free up <span className="tnum">{humanBytes(reclaimable)}</span>

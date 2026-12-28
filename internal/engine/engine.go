@@ -18,6 +18,9 @@ import (
 func ScanAll(goos, home string, system bool, onItem func(rules.Item), cancel <-chan struct{}, excludes []string) []rules.Item {
 	var items []rules.Item
 	covered := map[string]bool{}
+	running := procSnapshot()
+	ex := scan.NewExcludes(excludes)
+	var skipped []string // catalog paths withheld because of an exclude
 	for _, e := range rules.Catalog(goos, home) {
 		if canceled(cancel) {
 			break
@@ -34,7 +37,11 @@ func ScanAll(goos, home string, system bool, onItem func(rules.Item), cancel <-c
 			continue
 		}
 		path := e.Expand(home)
-		if scan.IsExcluded(path, excludes) {
+		if ex.IsExcluded(path) || ex.CoversExcluded(path) {
+			skipped = append(skipped, path)
+			continue
+		}
+		if isDescendant(path, covered) {
 			continue
 		}
 		size, _ := scan.DirSizeCancel(path, cancel)
@@ -42,9 +49,11 @@ func ScanAll(goos, home string, system bool, onItem func(rules.Item), cancel <-c
 			continue
 		}
 		covered[path] = true
+		tier, label := guardedTier(e, running)
 		it := rules.Item{
-			Path: path, Label: e.Label, Bytes: size,
-			Category: e.Category, Tier: e.Tier, Method: e.Method, Source: rules.CatalogSource,
+			Path: path, Label: label, Bytes: size,
+			Category: e.Category, Tier: tier, Method: e.Method, Source: rules.CatalogSource,
+			GuardProcess: e.GuardProcess,
 		}
 		items = append(items, it)
 		if onItem != nil {
@@ -53,6 +62,15 @@ func ScanAll(goos, home string, system bool, onItem func(rules.Item), cancel <-c
 	}
 	if !canceled(cancel) {
 		heur := scan.TopNLargestCancel(home, 20, covered, cancel, excludes)
+		// A skipped cache may live elsewhere behind a link, so that no exclude
+		// is physically in the folder holding it. That folder must still not be
+		// offered as a whole.
+		hidden := scan.NewExcludes(skipped)
+		for i := range heur {
+			if hidden.CoversExcluded(heur[i].Path) {
+				heur[i].Tier = rules.Keep
+			}
+		}
 		for _, it := range heur {
 			if onItem != nil {
 				onItem(it)

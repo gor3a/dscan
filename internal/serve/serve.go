@@ -2,11 +2,15 @@ package serve
 
 import (
 	"bufio"
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"sync"
+	"time"
 
 	"github.com/gor3a/disk-scan/internal/apps"
 	"github.com/gor3a/disk-scan/internal/clean"
@@ -22,13 +26,37 @@ import (
 // scan and clean run asynchronously. Run returns once in is exhausted and all
 // in-flight work has drained.
 func Run(in io.Reader, out io.Writer, goos, home string) error {
+	return run(in, out, goos, home, serveOpts{})
+}
+
+// serveOpts are test seams for the cleanPlan git and process stages; zero
+// values select the real implementations.
+type serveOpts struct {
+	budget  time.Duration
+	gitFn   func(ctx context.Context, roots []string) []gitState
+	procsFn func(ctx context.Context, items []planItem) (procs []procInfo, unavailable bool)
+}
+
+func run(in io.Reader, out io.Writer, goos, home string, opts serveOpts) error {
+	if opts.budget <= 0 {
+		opts.budget = 6 * time.Second
+	}
+	if opts.gitFn == nil {
+		g := defaultGitOpts(goos)
+		opts.gitFn = func(ctx context.Context, roots []string) []gitState { return gitStates(ctx, roots, g) }
+	}
+	if opts.procsFn == nil {
+		opts.procsFn = lockersOf
+	}
 	s := &server{
+		opts:    opts,
 		home:    home,
 		goos:    goos,
 		enc:     json.NewEncoder(out),
 		byID:    map[string]rules.Item{},
 		tabIDs:  map[string]map[string]struct{}{},
 		cancels: map[string]chan struct{}{},
+		rootOf:  map[string]string{},
 	}
 
 	reqs := make(chan Request, 8)
@@ -47,13 +75,22 @@ func Run(in io.Reader, out io.Writer, goos, home string) error {
 	}()
 
 	for req := range reqs {
+		if req.Excludes != nil {
+			if err := checkExcludes(req.Excludes); err != nil {
+				s.emit(Event{Event: "error", Message: "bad request: " + err.Error()})
+				continue
+			}
+			s.excludes = req.Excludes
+		}
 		switch req.Cmd {
 		case "scan":
 			s.startScan(req)
 		case "map":
 			s.startMap(req)
 		case "clean":
-			s.startClean(req.Tab, req.IDs, req.DryRun, req.KillLockers)
+			s.startClean(req.Tab, req.IDs, req.DryRun)
+		case "cleanPlan":
+			s.startCleanPlan(req)
 		case "trash":
 			s.trashPath(req.Tab, req.Path)
 		case "cancel":
@@ -71,13 +108,21 @@ func Run(in io.Reader, out io.Writer, goos, home string) error {
 }
 
 type server struct {
+	opts       serveOpts
+	planCancel context.CancelFunc // cancels the in-flight cleanPlan; guarded by mu
 	home, goos string
 	enc        *json.Encoder
-	mu         sync.Mutex // guards enc + byID + tabIDs + cancels
+	mu         sync.Mutex // guards enc + byID + tabIDs + cancels + rootOf
 	byID       map[string]rules.Item
 	tabIDs     map[string]map[string]struct{} // ids scanned per tab, for per-tab clearing
 	cancels    map[string]chan struct{}       // in-flight scan cancel chan, keyed by tab
+	rootOf     map[string]string              // artifact id -> project root (projects tab), guarded by mu
 	wg         sync.WaitGroup                 // all in-flight ops (drained before Run returns)
+	// excludes is the list of the latest request that carried one (an empty
+	// list counts). Deletions, leftovers and the toolchains scan are checked
+	// against it; the cleanup, projects and map scans use only their own
+	// request's list. Only the request loop touches the field.
+	excludes []string
 }
 
 func (s *server) emit(e Event) {
@@ -96,6 +141,7 @@ func (s *server) beginScan(tab string) chan struct{} {
 	s.cancels[tab] = cancel
 	for id := range s.tabIDs[tab] {
 		delete(s.byID, id)
+		delete(s.rootOf, id)
 	}
 	s.tabIDs[tab] = map[string]struct{}{}
 	s.mu.Unlock()
@@ -121,6 +167,7 @@ func (s *server) startScan(req Request) {
 		tab = "toolchains"
 	}
 	cancel := s.beginScan(tab)
+	excludes := s.excludes
 
 	s.wg.Add(1)
 	go func() {
@@ -129,7 +176,7 @@ func (s *server) startScan(req Request) {
 		case "projects":
 			s.runScanProjects(tab, req.Root, cancel, req.Excludes)
 		case "toolchains":
-			s.runScanToolchains(tab, cancel)
+			s.runScanToolchains(tab, cancel, excludes)
 		default:
 			s.runScan(tab, req.System, cancel, req.Excludes)
 		}
@@ -170,6 +217,10 @@ func (s *server) trashPath(tab, path string) {
 		s.emit(Event{Event: "cleanResult", Tab: tab, Errors: []string{err.Error()}})
 		return
 	}
+	if protected(scan.NewExcludes(s.excludes), path) {
+		s.emit(Event{Event: "cleanResult", Tab: tab, Errors: []string{path + ": " + excludedRefusal}, Failed: []string{path}})
+		return
+	}
 	size, _ := scan.DirSizeCancel(path, nil)
 	if err := clean.Trash(path); err != nil {
 		s.emit(Event{Event: "cleanResult", Tab: tab, Errors: []string{err.Error()}})
@@ -191,6 +242,7 @@ func (s *server) runScanProjects(tab, root string, cancel <-chan struct{}, exclu
 		dto := projectDTO(p)
 		s.mu.Lock()
 		s.recordID(tab, dto.ID, rules.Item{Path: p.Path, Label: dto.Label, Bytes: p.Bytes, Tier: rules.Safe, Method: rules.Remove})
+		s.rootOf[dto.ID] = p.Root
 		s.mu.Unlock()
 		s.emit(Event{Event: "item", Tab: tab, Item: &dto})
 		n++
@@ -200,13 +252,17 @@ func (s *server) runScanProjects(tab, root string, cancel <-chan struct{}, exclu
 	s.emit(Event{Event: "scanDone", Tab: tab, Reclaimable: bytes})
 }
 
-func (s *server) runScanToolchains(tab string, cancel <-chan struct{}) {
+func (s *server) runScanToolchains(tab string, cancel <-chan struct{}, excludes []string) {
 	if d, err := engine.DiskUsage(s.home); err == nil {
 		s.emit(Event{Event: "disk", Tab: tab, Disk: &diskInfo{Used: d.Used, Free: d.Free, Total: d.Total}})
 	}
 	n := 0
 	var bytes, reclaim int64
+	ex := scan.NewExcludes(excludes)
 	toolchains.ScanAll(s.goos, s.home, func(v toolchains.Version) {
+		if protected(ex, v.Path) {
+			return
+		}
 		tier := rules.Review
 		if v.InUse {
 			tier = rules.Keep
@@ -264,36 +320,126 @@ func (s *server) runScan(tab string, system bool, cancel <-chan struct{}, exclud
 	s.emit(Event{Event: "scanDone", Tab: tab, Reclaimable: total})
 }
 
-func (s *server) startClean(tab string, ids []string, dryRun, kill bool) {
+// inScope reports whether id may be acted on by a command for tab. Every tab
+// is limited to the ids scanned for that tab: byID is global, so without this a
+// clean for one tab could resolve another tab's ids (a projects clean reaching
+// cleanup/toolchain ids, including command items). Caller must hold s.mu.
+func (s *server) inScope(tab, id string) bool {
+	_, ok := s.tabIDs[tab][id]
+	return ok
+}
+
+// startCleanPlan previews a projects clean: it resolves the requested ids (the
+// same way clean does, but scoped to the projects tab), drops artifacts that no
+// longer exist on disk (byID is not pruned after a clean), and streams them
+// back. It then reports, concurrently, which project roots have uncommitted git
+// changes and which processes are using the files, all under one shared budget.
+// Read-only: nothing is removed or signalled. A newer plan cancels the previous
+// one. cleanPlanDone is always emitted last.
+func (s *server) startCleanPlan(req Request) {
+	const tab = "projects"
+	ctx, cancel := context.WithTimeout(context.Background(), s.opts.budget)
+	s.mu.Lock()
+	if s.planCancel != nil {
+		s.planCancel() // supersede: stacking system-wide lsof runs helps nobody
+	}
+	s.planCancel = cancel
+	s.mu.Unlock()
+
+	s.wg.Add(1)
+	go func() {
+		defer s.wg.Done()
+		defer cancel()
+		defer s.emit(Event{Event: "cleanPlanDone", Tab: tab, PlanID: req.PlanID})
+
+		s.mu.Lock()
+		var items []planItem
+		missing := 0
+		for _, id := range req.IDs {
+			it, ok := s.byID[id]
+			if !ok || !s.inScope(tab, id) {
+				missing++
+				continue
+			}
+			items = append(items, planItem{ID: id, Path: it.Path, Bytes: it.Bytes, Project: s.rootOf[id]})
+		}
+		s.mu.Unlock()
+
+		kept := items[:0]
+		for _, p := range items {
+			if _, err := os.Lstat(p.Path); err != nil {
+				missing++
+				continue
+			}
+			kept = append(kept, p)
+		}
+		s.emit(Event{Event: "cleanPlan", Tab: tab, PlanID: req.PlanID, Stage: "items", PlanItems: kept, Missing: missing})
+		if len(kept) == 0 {
+			return
+		}
+
+		roots := make([]string, 0, len(kept))
+		for _, p := range kept {
+			roots = append(roots, p.Project)
+		}
+		var stages sync.WaitGroup // not s.wg: this goroutine already holds a slot
+		stages.Add(2)
+		go func() {
+			defer stages.Done()
+			git := s.opts.gitFn(ctx, roots)
+			s.emit(Event{Event: "cleanPlan", Tab: tab, PlanID: req.PlanID, Stage: "git", Git: git})
+		}()
+		go func() {
+			defer stages.Done()
+			procs, unavailable := s.opts.procsFn(ctx, kept)
+			s.emit(Event{
+				Event: "cleanPlan", Tab: tab, PlanID: req.PlanID, Stage: "procs",
+				Procs: procs, Unavailable: unavailable,
+				TimedOut: errors.Is(ctx.Err(), context.DeadlineExceeded),
+			})
+		}()
+		stages.Wait()
+	}()
+}
+
+func (s *server) startClean(tab string, ids []string, dryRun bool) {
+	excludes := s.excludes
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		// No barrier: clean acts on whatever the scan has streamed into byID so
 		// far, so the user can clean found items while the scan keeps running.
 		s.mu.Lock()
-		var items []rules.Item
-		var paths []string
+		var found []rules.Item
+		var foundIDs []string
 		for _, id := range ids {
-			if it, ok := s.byID[id]; ok {
-				items = append(items, it)
-				if it.Path != "" {
-					paths = append(paths, it.Path)
-				}
+			if it, ok := s.byID[id]; ok && s.inScope(tab, id) {
+				found = append(found, it)
+				foundIDs = append(foundIDs, id)
 			}
 		}
 		s.mu.Unlock()
 
-		if kill && !dryRun {
-			killLockers(paths)
+		// Checked again here: the exclude may be newer than the scan.
+		ex := scan.NewExcludes(excludes)
+		var items []rules.Item
+		var errs, failed []string
+		for i, it := range found {
+			if protected(ex, it.Path) {
+				errs = append(errs, it.Label+": "+excludedRefusal)
+				failed = append(failed, foundIDs[i])
+				continue
+			}
+			items = append(items, it)
 		}
 
 		res := clean.Run(items, clean.Options{DryRun: dryRun})
 
 		var freed, trashed int64
-		var errs []string
 		for _, a := range res.Actions {
 			if a.Err != nil {
 				errs = append(errs, a.Item.Label+": "+a.Err.Error())
+				failed = append(failed, itemID(a.Item))
 				continue
 			}
 			switch a.Method {
@@ -303,7 +449,7 @@ func (s *server) startClean(tab string, ids []string, dryRun, kill bool) {
 				freed += a.Item.Bytes
 			}
 		}
-		s.emit(Event{Event: "cleanResult", Tab: tab, Freed: freed, Trashed: trashed, Errors: errs})
+		s.emit(Event{Event: "cleanResult", Tab: tab, Freed: freed, Trashed: trashed, Errors: errs, Failed: failed})
 	}()
 }
 
@@ -353,8 +499,12 @@ func (s *server) startApps() {
 // appLeftovers emits the support files associated with an app's bundle id.
 func (s *server) appLeftovers(appPath string) {
 	_, bundleID := apps.BundleInfo(appPath)
+	ex := scan.NewExcludes(s.excludes)
 	var dtos []leftoverDTO
 	for _, l := range apps.Leftovers(s.home, bundleID) {
+		if protected(ex, l.Path) {
+			continue
+		}
 		dtos = append(dtos, toLeftoverDTO(l))
 	}
 	s.emit(Event{Event: "leftovers", Tab: "apps", Path: appPath, Leftovers: dtos})
@@ -362,29 +512,64 @@ func (s *server) appLeftovers(appPath string) {
 
 // uninstall moves each given path to the Trash (app bundle + chosen leftovers).
 func (s *server) uninstall(tab string, paths []string) {
+	excludes := s.excludes
 	s.wg.Add(1)
 	go func() {
 		defer s.wg.Done()
 		var trashed int64
-		var errs []string
+		var errs, failed []string
+		ex := scan.NewExcludes(excludes)
+		// The app comes first. If it has to stay, its support files stay too:
+		// trashing them alone would leave it broken.
+		if len(paths) > 0 && protected(ex, paths[0]) {
+			msg := filepath.Base(paths[0]) + ": " + excludedRefusal
+			s.emit(Event{Event: "cleanResult", Tab: tab, Errors: []string{msg}, Failed: paths})
+			return
+		}
 		for _, p := range paths {
 			if p == "" || !filepath.IsAbs(p) {
 				errs = append(errs, "invalid path: "+p)
+				failed = append(failed, p)
 				continue
 			}
 			if _, err := os.Stat(p); err != nil {
 				errs = append(errs, err.Error())
+				failed = append(failed, p)
+				continue
+			}
+			if protected(ex, p) {
+				errs = append(errs, filepath.Base(p)+": "+excludedRefusal)
+				failed = append(failed, p)
 				continue
 			}
 			size, _ := scan.DirSizeCancel(p, nil)
 			if err := clean.Trash(p); err != nil {
 				errs = append(errs, filepath.Base(p)+": "+err.Error())
+				failed = append(failed, p)
 				continue
 			}
 			trashed += size
 		}
-		s.emit(Event{Event: "cleanResult", Tab: tab, Trashed: trashed, Errors: errs})
+		s.emit(Event{Event: "cleanResult", Tab: tab, Trashed: trashed, Errors: errs, Failed: failed})
 	}()
+}
+
+// checkExcludes refuses a list holding an entry that would protect nothing as
+// written: empty, relative or the filesystem root.
+func checkExcludes(list []string) error {
+	for _, e := range list {
+		if c := filepath.Clean(e); !filepath.IsAbs(c) || filepath.Dir(c) == c {
+			return fmt.Errorf("excluded folder %q must be an absolute path below the root", e)
+		}
+	}
+	return nil
+}
+
+const excludedRefusal = "not removed: it is in, or contains, an excluded folder"
+
+// protected reports whether deleting path would delete excluded content.
+func protected(ex *scan.Excludes, path string) bool {
+	return ex.IsExcluded(path) || ex.CoversExcluded(path)
 }
 
 func canceledCh(c <-chan struct{}) bool {

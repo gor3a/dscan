@@ -16,6 +16,83 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
   offers the rest as reclaimable — filesystem toolchains move to the Trash, iOS
   runtimes are removed via `simctl runtime delete`. Nothing is pre-selected; you
   opt in per version.
+- **Projects tab grouping and selection.** Artifacts are grouped by project into
+  expandable cards, with search, Select all / none / stale (visible cards only),
+  and a By project / By kind toggle. The view and sort order are persisted.
+- **Projects delete confirmation.** The Projects tab now asks before deleting,
+  listing the artifacts and their sizes (including selected items a search
+  filter is hiding). It also flags projects with uncommitted git changes and
+  lists the running processes that are using the files; these are warnings only
+  and nothing is stopped. Esc closes dialogs.
+- **Curated cache catalog.** Clean up now lists specific developer caches as
+  SAFE (Homebrew, Yarn, CocoaPods, Swift PM, pip, uv, Playwright browsers, the
+  Go build cache, node-gyp headers, the Cargo git cache, watchOS and tvOS
+  DeviceSupport) and specific application caches as REVIEW, which go to the
+  Trash (Spotify, Slack, Teams, Zoom, Discord, Figma, Obsidian, Notion, Claude,
+  ChatGPT, Chrome). Xcode Archives are listed as REVIEW.
+
+### Changed
+
+- Cleaning on the Projects tab no longer stops processes that are using the
+  files; the confirmation lists them instead. Projects commands only act on
+  projects-tab items.
+- Clean up no longer offers all of `~/Library/Caches` (macOS) or `~/.cache`
+  (Linux) as one SAFE item. Only the catalogued caches are offered, so the
+  pre-selected total can be smaller than in 0.9.0.
+- Xcode DerivedData is locked while Xcode is running, checked again at the
+  moment of cleaning.
+- Electron 43 (was 31).
+
+### Fixed
+
+- Excluded folders could still be cleaned when reached by another name: through
+  a symlink (for example an excluded drive that `~/.cargo` points to) or, on
+  macOS, with different letter case. dscan now recognises the folder itself, in
+  the terminal, in scheduled auto-clean and in the app. The app checks your
+  current excluded folders again before it cleans, trashes or uninstalls, no
+  longer offers excluded toolchains or leftovers, and keeps rows it did not
+  delete on screen with the reason. Tool actions such as `brew cleanup -s` are
+  not bound by excluded folders.
+- Disk map: excluding a folder rescanned with the old list, so the folder stayed
+  visible until the next rescan.
+- A damaged or unreadable settings file could lose your excluded folders: the
+  app silently used the defaults, so "Free up" could delete items inside an
+  excluded folder, and the next save overwrote the file. The app now leaves the
+  file untouched, scans and cleans nothing, and names the file to fix or remove.
+  `--yes` and scheduled auto-clean now also refuse a settings file that is
+  `null` or has `null` excludes.
+  An excluded folder stored with a trailing slash is now honoured, and the app
+  refuses `/` or a relative path as an excluded folder.
+- Projects tab: excluded projects could still be cleaned if they had been
+  selected before the exclude.
+- Projects tab: rows showed the artifact name (e.g. `.next`) instead of the
+  project name.
+- Documentation: on macOS dscan shows a banner with a download link when an
+  update is available; it does not install updates by itself. The README and
+  the 0.9.0 notes said it did.
+- Excluding a folder that sits inside a cleanable item (for example a subfolder
+  of a cache) now protects it: the item can no longer be cleaned. Before, the
+  item stayed listed and cleaning it removed the excluded folder too. A large
+  folder that contains an excluded folder stays listed, marked as protected.
+- Scheduled scans now skip your excluded folders. Before, the background scan
+  ignored them, and the opt-in auto-clean could delete caches inside an
+  excluded folder.
+- The sidecar's clean command only acts on items scanned for the tab that
+  asked, on every tab (it was already the case for Projects).
+- Linux AppImage: scheduled scans now run. The background job pointed at a
+  path inside the AppImage's temporary mount, which is gone once the app
+  quits; the app now keeps a copy of the scanner under its settings folder
+  for the job to use.
+- The command line and the interactive checklist now honour the folders you
+  excluded in the desktop app (new `--settings <path>` and `--no-settings`).
+  `--yes` and the scheduled auto-clean refuse to clean whenever the excluded
+  folders cannot be established: a missing or malformed settings file, a
+  mistyped flag, or an exclude that is not an absolute path.
+- The first scan after launch now honours your excluded folders; it used to
+  start before settings were loaded. Removing an exclude rescans without
+  re-ticking rows you had unticked, and a settings load failure is shown.
+- Scheduled scans install correctly when the path to dscan contains spaces or
+  special characters.
 
 ## [0.9.0] - 2026-06-15
 
@@ -236,17 +313,17 @@ Initial release.
   required) for scripts/CI; `--system` to include system dirs; `--version`.
 - Cross-platform: macOS and Linux. Builds and tests run on both in CI.
 
-[Unreleased]: https://github.com/gor3a/disk-scan/compare/v0.9.0...HEAD
-[0.9.0]: https://github.com/gor3a/disk-scan/releases/tag/v0.9.0
-[0.8.0]: https://github.com/gor3a/disk-scan/releases/tag/v0.8.0
-[0.7.0]: https://github.com/gor3a/disk-scan/releases/tag/v0.7.0
-[0.6.1]: https://github.com/gor3a/disk-scan/releases/tag/v0.6.1
-[0.6.0]: https://github.com/gor3a/disk-scan/releases/tag/v0.6.0
-[0.5.1]: https://github.com/gor3a/disk-scan/releases/tag/v0.5.1
-[0.5.0]: https://github.com/gor3a/disk-scan/releases/tag/v0.5.0
-[0.4.0]: https://github.com/gor3a/disk-scan/releases/tag/v0.4.0
-[0.3.1]: https://github.com/gor3a/disk-scan/releases/tag/v0.3.1
-[0.3.0]: https://github.com/gor3a/disk-scan/releases/tag/v0.3.0
-[0.2.1]: https://github.com/gor3a/disk-scan/releases/tag/v0.2.1
-[0.2.0]: https://github.com/gor3a/disk-scan/releases/tag/v0.2.0
-[0.1.0]: https://github.com/gor3a/disk-scan/releases/tag/v0.1.0
+[Unreleased]: https://github.com/gor3a/dscan/compare/v0.9.0...HEAD
+[0.9.0]: https://github.com/gor3a/dscan/releases/tag/v0.9.0
+[0.8.0]: https://github.com/gor3a/dscan/releases/tag/v0.8.0
+[0.7.0]: https://github.com/gor3a/dscan/releases/tag/v0.7.0
+[0.6.1]: https://github.com/gor3a/dscan/releases/tag/v0.6.1
+[0.6.0]: https://github.com/gor3a/dscan/releases/tag/v0.6.0
+[0.5.1]: https://github.com/gor3a/dscan/releases/tag/v0.5.1
+[0.5.0]: https://github.com/gor3a/dscan/releases/tag/v0.5.0
+[0.4.0]: https://github.com/gor3a/dscan/releases/tag/v0.4.0
+[0.3.1]: https://github.com/gor3a/dscan/releases/tag/v0.3.1
+[0.3.0]: https://github.com/gor3a/dscan/releases/tag/v0.3.0
+[0.2.1]: https://github.com/gor3a/dscan/releases/tag/v0.2.1
+[0.2.0]: https://github.com/gor3a/dscan/releases/tag/v0.2.0
+[0.1.0]: https://github.com/gor3a/dscan/releases/tag/v0.1.0

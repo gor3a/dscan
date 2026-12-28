@@ -1,4 +1,4 @@
-import type { DscanEvent, Disk, ItemDTO, TreeNode, AppDTO, Leftover } from './lib/protocol'
+import type { DscanEvent, Disk, ItemDTO, TreeNode, AppDTO, Leftover, PlanItem, GitState, PlanProc } from './lib/protocol'
 import type { Selection } from './lib/selection'
 
 export type Tab = 'cleanup' | 'projects' | 'map' | 'apps' | 'schedule' | 'toolchains'
@@ -10,6 +10,8 @@ export interface Settings {
   excludes?: string[]
   schedule?: 'off' | 'daily' | 'weekly'
   scheduleAutoClean?: boolean
+  projectsView?: 'project' | 'kind'
+  projectsSort?: 'size' | 'oldest' | 'name'
 }
 export type Modal = 'about' | 'settings' | 'uninstall' | null
 
@@ -17,6 +19,19 @@ export interface CleanResult {
   freed: number
   trashed: number
   errors: string[]
+}
+
+export interface CleanPlanState {
+  planId: string
+  ids: string[] // frozen when the dialog opens; Confirm deletes the plan's items, not the live selection
+  items: PlanItem[]
+  missing: number
+  itemsReceived: boolean
+  done: boolean
+  git: Record<string, GitState> // project root -> status (only projects inside a repo)
+  gitReceived: boolean
+  procs: PlanProc[]
+  procsStatus: 'pending' | 'ok' | 'unavailable' | 'timedOut'
 }
 
 export interface TabState {
@@ -55,6 +70,7 @@ export interface State {
   apps: AppsState
   pendingCleanIds: string[]
   result?: CleanResult
+  cleanPlan: CleanPlanState | null
   settings: Settings
   modal: Modal
 }
@@ -68,6 +84,8 @@ export type Action =
   | { type: 'setSelection'; selection: Selection }
   | { type: 'setSettings'; settings: Settings }
   | { type: 'openModal'; modal: Modal }
+  | { type: 'openPlan'; planId: string; ids: string[] }
+  | { type: 'closePlan' }
 
 function emptyTab(): TabState {
   return { scanning: false, scanned: 0, bytes: 0, items: [], selection: new Set(), reclaimable: 0 }
@@ -90,12 +108,15 @@ export function initialState(): State {
     map: emptyMap(),
     apps: emptyApps(),
     pendingCleanIds: [],
+    cleanPlan: null,
     settings: {
       staleDays: 30,
       theme: 'system',
       excludes: [],
       schedule: 'off',
       scheduleAutoClean: false,
+      projectsView: 'project',
+      projectsSort: 'size',
     },
     modal: null,
   }
@@ -126,7 +147,11 @@ export function reduce(s: State, a: Action): State {
           ...s,
           apps: { ...emptyApps(), hostAppleSilicon: s.apps.hostAppleSilicon, scanning: true },
         }
-      return setTabState(s, a.tab, { ...emptyTab(), scanning: true })
+      return setTabState(
+        a.tab === 'projects' ? { ...s, cleanPlan: null } : s,
+        a.tab,
+        { ...emptyTab(), scanning: true },
+      )
     case 'stopScan':
       // User stopped the in-progress scan on the visible tab: clear its scanning
       // flag. (A cancel may not produce a terminal event, so we settle the UI.)
@@ -147,6 +172,24 @@ export function reduce(s: State, a: Action): State {
       return { ...s, settings: a.settings }
     case 'openModal':
       return { ...s, modal: a.modal }
+    case 'openPlan':
+      return {
+        ...s,
+        cleanPlan: {
+          planId: a.planId,
+          ids: a.ids,
+          items: [],
+          missing: 0,
+          itemsReceived: false,
+          done: false,
+          git: {},
+          gitReceived: false,
+          procs: [],
+          procsStatus: 'pending',
+        },
+      }
+    case 'closePlan':
+      return { ...s, cleanPlan: null }
     case 'event':
       return applyEvent(s, a.event)
   }
@@ -159,12 +202,13 @@ function applyEvent(s: State, e: DscanEvent): State {
     const result = { freed: e.freed ?? 0, trashed: e.trashed ?? 0, errors: e.errors ?? [] }
     const tab = e.tab ?? s.tab
     if (tab === 'map' || tab === 'schedule') return { ...s, pendingCleanIds: [], result }
+    // Rows the engine refused or failed to delete stay listed.
+    const failed = new Set(e.failed)
+    const cleaned = new Set(s.pendingCleanIds.filter((id) => !failed.has(id)))
     if (tab === 'apps') {
-      const cleaned = new Set(s.pendingCleanIds)
       const apps = s.apps.apps.filter((a) => !cleaned.has(a.id))
       return { ...s, apps: { ...s.apps, apps, leftovers: [] }, pendingCleanIds: [], result }
     }
-    const cleaned = new Set(s.pendingCleanIds)
     const t = s[tab]
     const items = t.items.filter((i) => !cleaned.has(i.id))
     const selection = new Set([...t.selection].filter((id) => !cleaned.has(id)))
@@ -172,6 +216,44 @@ function applyEvent(s: State, e: DscanEvent): State {
       ...setTabState(s, tab, { ...t, items, selection }),
       pendingCleanIds: [],
       result,
+    }
+  }
+
+  // Clean-plan events carry `tab` but belong to State.cleanPlan, never a tab
+  // slice, so they are handled before the generic tab routing below. Events for
+  // a dismissed or superseded plan (planId mismatch) are dropped.
+  if (e.event === 'cleanPlan' || e.event === 'cleanPlanDone') {
+    const p = s.cleanPlan
+    if (!p || p.planId !== e.planId) return s
+    if (e.event === 'cleanPlanDone') {
+      // A procs stage that never arrived is "couldn't check", never "all clear".
+      return {
+        ...s,
+        cleanPlan: { ...p, done: true, procsStatus: p.procsStatus === 'pending' ? 'unavailable' : p.procsStatus },
+      }
+    }
+    switch (e.stage) {
+      case 'items':
+        return {
+          ...s,
+          cleanPlan: { ...p, items: e.planItems ?? [], missing: e.missing ?? 0, itemsReceived: true },
+        }
+      case 'git': {
+        const git: Record<string, GitState> = {}
+        for (const g of e.git ?? []) git[g.project] = g.state
+        return { ...s, cleanPlan: { ...p, git, gitReceived: true } }
+      }
+      case 'procs':
+        return {
+          ...s,
+          cleanPlan: {
+            ...p,
+            procs: e.procs ?? [],
+            procsStatus: e.unavailable ? 'unavailable' : e.timedOut ? 'timedOut' : 'ok',
+          },
+        }
+      default:
+        return s
     }
   }
 

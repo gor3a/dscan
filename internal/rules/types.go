@@ -87,10 +87,22 @@ type Item struct {
 	Method   CleanMethod
 	Command  []string
 	Source   Source
+	// GuardProcess, if non-empty, must not be running when the item is cleaned.
+	GuardProcess string
 }
 
 // Selectable reports whether the user may select this item for cleaning.
 func (i Item) Selectable() bool { return i.Tier != Keep }
+
+// Reason says why an unselectable item is protected, or "" when the label and
+// tier already explain it. A KEEP large-folder row only arises when the folder
+// contains one the user excluded.
+func (i Item) Reason() string {
+	if i.Tier == Keep && i.Source == Heuristic && i.Category == LargeFiles {
+		return "Contains a folder you excluded"
+	}
+	return ""
+}
 
 // EffectiveMethod resolves the method, deriving from Tier when unset.
 func (i Item) EffectiveMethod() CleanMethod {

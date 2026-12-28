@@ -70,19 +70,22 @@ func TopNLargest(root string, n int, covered map[string]bool) []Found {
 
 // TopNLargestCancel is TopNLargest that stops measuring further children once
 // cancel is closed, returning whatever it has so far. A nil cancel never aborts.
-// Children under any excluded prefix are skipped.
+// Children under any excluded prefix are skipped; a child that merely contains
+// an excluded folder is listed as KEEP, so its size stays visible but it can
+// never be cleaned.
 func TopNLargestCancel(root string, n int, covered map[string]bool, cancel <-chan struct{}, excludes []string) []Found {
 	entries, err := os.ReadDir(root)
 	if err != nil {
 		return nil
 	}
+	ex := NewExcludes(excludes)
 	var items []Found
 	for _, de := range entries {
 		if canceled(cancel) {
 			break
 		}
 		p := filepath.Join(root, de.Name())
-		if IsExcluded(p, excludes) || overlapsCovered(p, covered) {
+		if ex.IsExcluded(p) || overlapsCovered(p, covered) {
 			continue
 		}
 		size, _ := DirSizeCancel(p, cancel)
@@ -91,6 +94,9 @@ func TopNLargestCancel(root string, n int, covered map[string]bool, cancel <-cha
 		}
 		it := rules.ClassifyHeuristic(p)
 		it.Bytes = size
+		if ex.CoversExcluded(p) {
+			it.Tier = rules.Keep
+		}
 		items = append(items, it)
 	}
 	sort.Slice(items, func(i, j int) bool { return items[i].Bytes > items[j].Bytes })

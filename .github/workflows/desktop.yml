@@ -57,14 +57,17 @@ jobs:
             desktop/release/*.deb
           if-no-files-found: ignore
 
-  # macOS Developer ID signing + notarization. Runs only on tag pushes (the
-  # signing secrets are not exposed to fork PRs). Depends on `linux` so the draft
-  # release already exists before we upload the mac assets onto it. Mirrors the
-  # local flow (scripts/release-mac.sh): the cert lives in a keychain and
-  # electron-builder auto-discovers it, so afterPack.cjs can sign the sidecar.
+  # macOS Developer ID signing + notarization in CI. OFF by default: the macOS
+  # assets are built locally with scripts/release-mac.sh. To move signing into
+  # CI, add the secrets MAC_CERT_P12_BASE64 and MAC_CERT_PASSWORD (next to the
+  # APPLE_API_* ones) and set the repository variable MAC_SIGN_IN_CI to "true".
+  # Never do both for one tag: each build has its own latest-mac.yml, and the
+  # later upload would overwrite the earlier one.
+  # Depends on `linux` so the draft release exists before the mac assets are
+  # uploaded onto it.
   macos:
     needs: linux
-    if: startsWith(github.ref, 'refs/tags/')
+    if: startsWith(github.ref, 'refs/tags/') && vars.MAC_SIGN_IN_CI == 'true'
     runs-on: macos-latest
     steps:
       - uses: actions/checkout@v6

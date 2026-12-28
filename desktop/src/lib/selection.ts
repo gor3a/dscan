@@ -27,7 +27,7 @@ export function toggle(sel: Selection, id: string, items?: ItemDTO[]): Selection
 }
 
 export function selectedTotal(items: ItemDTO[], sel: Selection): number {
-  return items.reduce((sum, i) => (sel.has(i.id) ? sum + i.bytes : sum), 0)
+  return items.reduce((sum, i) => (sel.has(i.id) && i.selectable ? sum + i.bytes : sum), 0)
 }
 
 export function selectedIds(sel: Selection): string[] {
