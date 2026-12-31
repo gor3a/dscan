@@ -6,6 +6,11 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 ## [Unreleased]
 
+### Added
+
+- **Homebrew cask.** `brew install --cask gor3a/tap/dscan` installs the app and
+  the `dscan` command on macOS.
+
 ## [0.11.0] - 2026-12-28
 
 ### Added

@@ -19,7 +19,15 @@ selectable.
 
 ## Desktop app
 
-Download the latest `.dmg` (macOS), `.AppImage` or `.deb` (Linux) from the
+On macOS with [Homebrew](https://brew.sh):
+
+```
+brew install --cask gor3a/tap/dscan
+```
+
+This installs the app and puts the `dscan` terminal command on your PATH.
+
+Or download the latest `.dmg` (macOS), `.AppImage` or `.deb` (Linux) from the
 **[Releases page](https://github.com/gor3a/dscan/releases/latest)**.
 
 - **macOS**: signed with a Developer ID certificate and notarized by Apple —
@@ -299,6 +307,8 @@ Exit codes:
   folder that `--yes` refuses. Nothing was scanned or cleaned.
 
 ## Install the CLI
+
+The Homebrew cask above already includes the `dscan` command. Otherwise:
 
 With a Go toolchain installed:
 
